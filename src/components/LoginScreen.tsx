@@ -13,8 +13,7 @@ import {
   Truck, 
   KeyRound, 
   AlertCircle, 
-  Delete,
-  CheckCircle2
+  Delete
 } from 'lucide-react';
 
 interface LoginScreenProps {

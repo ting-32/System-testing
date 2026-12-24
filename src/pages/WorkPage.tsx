@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ChevronLeft, Search, X, ListChecks, Printer, ChevronDown, ChevronUp, CheckSquare, WifiOff, Check } from 'lucide-react';
 import { WorkCalendar } from '../components/WorkCalendar';

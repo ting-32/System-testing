@@ -1,6 +1,6 @@
 import React from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Unlock, Lock, BellRing, Settings, Loader2, RefreshCw, CloudCheck, CloudAlert } from 'lucide-react';
+import { Unlock, Lock, BellRing, Settings, RefreshCw, CloudCheck, CloudAlert } from 'lucide-react';
 import { buttonTap } from '../animations';
 import { useUIStore } from '../../store/useUIStore';
 import { useLogStore } from '../../store/useLogStore';

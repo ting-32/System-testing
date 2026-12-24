@@ -2,6 +2,7 @@ import { ApiClient, ApiClientConfig } from './ApiClient';
 import { GASResponse } from '../../types';
 import { fetchWithRetry } from '../../utils/fetchUtils';
 import { GAS_URL } from '../../constants';
+import { getAuthToken, clearAuthCredentials } from '../../utils/authStorage';
 
 export class GasApiClient implements ApiClient {
   private baseConfig: ApiClientConfig;
@@ -33,7 +34,7 @@ export class GasApiClient implements ApiClient {
     }
 
     const finalConfig = { ...this.baseConfig, ...config };
-    const token = localStorage.getItem('APP_SESSION_TOKEN');
+    const token = getAuthToken();
     const payload = { action, token: token || "", data };
     const timeoutToUse = finalConfig.timeoutMs ?? 40000;
     const maxLockRetries = 3;
@@ -81,10 +82,7 @@ export class GasApiClient implements ApiClient {
       // Abstract the standard GAS response logic
       if (!json.success) {
         if (json.error === "UNAUTHORIZED_OR_EXPIRED") {
-          localStorage.removeItem('nm_auth_status');
-          localStorage.removeItem('APP_SESSION_TOKEN');
-          localStorage.removeItem('APP_USER_ROLE');
-          localStorage.removeItem('APP_USER_NAME');
+          clearAuthCredentials();
 
           // 改用 CustomEvent 攜帶觸發時的動作資訊與使用者友善說明
           window.dispatchEvent(new CustomEvent('app-unauthorized', {
@@ -129,7 +127,7 @@ export class GasApiClient implements ApiClient {
     let finalUrl = this.baseConfig.endpoint;
     
     // In our app, get requests to GAS use query params
-    const token = localStorage.getItem('APP_SESSION_TOKEN');
+    const token = getAuthToken();
     const queryParams: Record<string, string> = { ...(params || {}) };
     if (token && !queryParams.token) {
       queryParams.token = token;
@@ -184,10 +182,7 @@ export class GasApiClient implements ApiClient {
       
       if (!json.success) {
         if (json.error === "UNAUTHORIZED_OR_EXPIRED") {
-          localStorage.removeItem('nm_auth_status');
-          localStorage.removeItem('APP_SESSION_TOKEN');
-          localStorage.removeItem('APP_USER_ROLE');
-          localStorage.removeItem('APP_USER_NAME');
+          clearAuthCredentials();
 
           window.dispatchEvent(new CustomEvent('app-unauthorized', {
             detail: {

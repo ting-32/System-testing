@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { SyncTask } from '../types';
 import { fetchWithRetry } from '../utils/fetchUtils';
 import localforage from 'localforage';
+import { getAuthToken } from '../utils/authStorage';
 
 // 建立獨立的 Queue Store (LocalForage)
 const queueStore = localforage.createInstance({
@@ -250,7 +251,7 @@ function isNonRetryableQueueError(msg: string): boolean {
 
       try {
         if (!apiEndpoint) throw new Error('No API endpoint');
-        const tokenBefore = localStorage.getItem('APP_SESSION_TOKEN') || '';
+        const tokenBefore = getAuthToken() || '';
         let bodyPayload: any;
 
         if (isBatchable) {
@@ -356,7 +357,7 @@ function isNonRetryableQueueError(msg: string): boolean {
           }));
           // 若是 LIFF 模式，等待 1.5 秒看 useLiffSession 是否已自動靜默換回新 Token
           await new Promise(r => setTimeout(r, 1500));
-          const tokenAfter = localStorage.getItem('APP_SESSION_TOKEN') || '';
+          const tokenAfter = getAuthToken() || '';
           if (tokenAfter && tokenAfter !== tokenBefore) {
             return; // 拿回新 Token 了，讓下一輪立即用新 Token 重送
           }

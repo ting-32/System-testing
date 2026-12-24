@@ -9,6 +9,7 @@ import {
   getOrderingHabitLabel, isWalkInCustomer 
 } from '../constants';
 import { CustomerProfileDrawer } from '../components/CustomerProfileDrawer';
+import { getAuthToken } from '../utils/authStorage';
 import { CustomerReportModal } from '../components/CustomerReportModal';
 import { HolidayCalendar } from '../components/HolidayCalendar';
 import { ProductPicker } from '../components/ProductPicker';
@@ -358,7 +359,7 @@ return (
                     originalLastUpdated: originalCustomer.lastUpdated, 
                     force: true
                   };
-                  const token = localStorage.getItem('APP_SESSION_TOKEN');
+                  const token = getAuthToken();
                   const res = await fetchWithRetry(apiEndpoint, {
                     method: 'POST',
                     headers: { 'Content-Type': 'text/plain;charset=utf-8' },

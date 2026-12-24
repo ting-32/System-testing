@@ -47,7 +47,7 @@ export function setupMockBackend() {
             if (pwd === '8888' || pwd === 'admin123' || pwd === 'staff123') {
               sessionStorage.removeItem('mock_login_fail');
               const role = pwd === 'staff123' ? 'staff' : (uname === 'manager' ? 'manager' : 'admin');
-              const userName = role === 'admin' ? '系統管理員' : (role === 'manager' ? '工廠主管' : '作業員工');
+              const userName = role === 'admin' ? '最高管理員' : (role === 'manager' ? '工廠主管' : '作業員工');
               const userInfo = { userId: uname, username: uname, name: userName, role };
               return new Response(JSON.stringify({ 
                 success: true, 

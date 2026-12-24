@@ -1,4 +1,4 @@
-import React, { useCallback, useRef } from 'react';
+import React, { useCallback } from 'react';
 import { Customer, Product, Order, OrderStatus, ToastType } from '../types';
 import { formatTimeForInput, formatTimeDisplay } from '../utils';
 import { fetchWithRetry } from '../utils/fetchUtils';
@@ -73,9 +73,6 @@ export const useOrderActions = ({
   removeTaskByPayloadId,
   syncData
 }: UseOrderActionsProps) => {
-
-  const pendingUpdatesRef = useRef<Map<string, any>>(new Map());
-  const batchTimeoutRef = useRef<any>(null);
 
   const findLastOrder = (customerId: string, customerName: string) => {
     const customerOrders = orders.filter(o => o.customerName === customerName || customers.find(c => c.id === customerId)?.name === o.customerName);
@@ -333,11 +330,6 @@ export const useOrderActions = ({
         }
 
         addToast(`已成功結清 ${orderIds.length} 筆訂單`, 'success');
-    }
-
-    if (batchTimeoutRef.current) {
-        clearTimeout(batchTimeoutRef.current);
-        batchTimeoutRef.current = null;
     }
   }, [orders, products, addToast, setOrders, addSyncTask]);
 

@@ -8,6 +8,9 @@ import { PermissionSettingsModal } from './PermissionSettingsModal';
 import { BatchCleanOrdersModal } from './BatchCleanOrdersModal';
 import { useUIStore } from '../store/useUIStore';
 import { OrderDispatchItem } from '../pages/OrderDispatchPage';
+import { clearAuthCredentials, getResolvedGasUrl, setResolvedGasUrl } from '../utils/authStorage';
+import { getRoleLabel } from '../utils/roles';
+import { showToast } from '../utils/toast';
 import { usePermission } from '../hooks/usePermission';
 
 type SettingView = 'main' | 'layout' | 'connection' | 'security' | 'logs';
@@ -82,22 +85,15 @@ export const SettingsModal: React.FC<{
       title: '登出系統',
       message: '確定要登出嗎？登出後將返回登入畫面。',
       onConfirm: () => {
-        localStorage.removeItem('nm_auth_status');
-        localStorage.removeItem('APP_TOKEN');
-        localStorage.removeItem('APP_SESSION_TOKEN');
-        localStorage.removeItem('APP_USER');
-        localStorage.removeItem('APP_USER_ROLE');
-        localStorage.removeItem('APP_USER_NAME');
-        localStorage.removeItem('APP_USER_ID');
-        sessionStorage.removeItem('temp_unlock_key');
+        clearAuthCredentials();
         window.location.reload();
       }
     });
   };
 
   const handlePasswordSubmit = async () => {
-    if (!oldPassword) { alert('請輸入原密碼'); return; }
-    if (newPassword.length < 4) { alert('新密碼長度請至少輸入 4 碼'); return; }
+    if (!oldPassword) { showToast('請輸入原密碼', 'warning'); return; }
+    if (newPassword.length < 4) { showToast('新密碼長度請至少輸入 4 碼', 'warning'); return; }
     setSaveStatus('loading');
     try {
       const success = await onSavePassword(oldPassword, newPassword);
@@ -108,16 +104,16 @@ export const SettingsModal: React.FC<{
         setTimeout(() => setSaveStatus('idle'), 2000);
       } else {
         setSaveStatus('error');
-        alert('原密碼錯誤，無法變更密碼');
+        showToast('原密碼錯誤，無法變更密碼', 'error');
       }
     } catch (e) {
       setSaveStatus('error');
-      alert('變更密碼失敗，請檢查網路連線');
+      showToast('變更密碼失敗，請檢查網路連線', 'error');
     }
   };
 
   const handleUrlSubmit = () => {
-    if (!inputUrl.startsWith('http')) { alert('請輸入有效的網址 (http 開頭)'); return; }
+    if (!inputUrl.startsWith('http')) { showToast('請輸入有效的網址 (http 開頭)', 'warning'); return; }
     onSaveUrl(inputUrl);
     setUrlSaveStatus('success');
     setTimeout(() => setUrlSaveStatus('idle'), 2000);
@@ -197,7 +193,7 @@ export const SettingsModal: React.FC<{
                             ? 'bg-amber-100 text-amber-700'
                             : 'bg-blue-100 text-blue-700'
                         }`}>
-                          {currentUser.role === 'admin' ? '最高管理員' : currentUser.role === 'manager' ? '工廠主管' : '現場人員'}
+                          {getRoleLabel(currentUser.role)}
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-400 font-mono mt-0.5">工號 / 帳號: @{currentUser.username || currentUser.userId}</p>
@@ -236,10 +232,10 @@ export const SettingsModal: React.FC<{
                         title: '清除本地快取',
                         message: '確定要清除所有本地快取嗎？\n這會讓系統重新從雲端下載最新資料。',
                         onConfirm: async () => {
-                          const gasUrl = localStorage.getItem('nm_gas_url');
+                          const gasUrl = getResolvedGasUrl();
                           await localforage.clear();
                           localStorage.clear();
-                          if (gasUrl) localStorage.setItem('nm_gas_url', gasUrl);
+                          if (gasUrl && gasUrl !== 'https://mock-api.local') setResolvedGasUrl(gasUrl);
                           window.location.reload();
                         }
                       });

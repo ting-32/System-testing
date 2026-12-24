@@ -1,6 +1,13 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { UserRole } from '../types';
-import { GAS_URL } from '../constants';
+import {
+  getAuthToken,
+  setAuthToken,
+  clearAuthCredentials,
+  getResolvedGasUrl
+} from '../utils/authStorage';
+
+export { getResolvedGasUrl };
 
 export type { UserRole };
 
@@ -23,24 +30,6 @@ export interface AuthContextType {
 
 export const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-// 動態解析 GAS API 端點：支援 localStorage 覆蓋與環境變數，維持高度彈性與跨環境部署能力
-export const getResolvedGasUrl = (): string => {
-  const custom = (
-    localStorage.getItem('nm_gas_url') ||
-    localStorage.getItem('nm_gas_api_url') ||
-    localStorage.getItem('APP_GAS_API_URL') ||
-    (import.meta as any).env?.VITE_GAS_API_URL ||
-    (import.meta as any).env?.VITE_API_URL ||
-    ''
-  ).trim();
-
-  // 若未設定真實網址、或為 placeholder / 預設虛擬端點，自動回退至 GAS_URL（預設 'https://mock-api.local'）
-  if (!custom || custom.includes('placeholder') || custom === 'undefined' || custom === 'null') {
-    return GAS_URL || 'https://mock-api.local';
-  }
-  return custom;
-};
-
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   // 1. 初始化使用者與 Token 狀態（整合新舊 localStorage 鍵值）
   const [user, setUser] = useState<User | null>(() => {
@@ -53,7 +42,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const legacyRole = (['admin', 'manager', 'staff'].includes(rawLegacyRole) ? rawLegacyRole : 'staff') as UserRole;
       const legacyId = localStorage.getItem('APP_USER_ID') || '';
       const legacyName = localStorage.getItem('APP_USER_NAME') || '系統使用者';
-      if (localStorage.getItem('APP_USER_ROLE') && (localStorage.getItem('APP_TOKEN') || localStorage.getItem('APP_SESSION_TOKEN'))) {
+      if (localStorage.getItem('APP_USER_ROLE') && getAuthToken()) {
         return {
           userId: legacyId || 'staff',
           username: legacyId || 'staff',
@@ -67,26 +56,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return null;
   });
 
-  const [token, setToken] = useState<string | null>(() => {
-    return localStorage.getItem('APP_TOKEN') || localStorage.getItem('APP_SESSION_TOKEN') || null;
-  });
+  const [token, setToken] = useState<string | null>(() => getAuthToken());
 
   // 2. 登出清理作業（徹底清除新舊相容 key 並廣播事件）
   const logout = useCallback(() => {
     setUser(null);
     setToken(null);
-    
-    // 清理新版 keys
-    localStorage.removeItem('APP_USER');
-    localStorage.removeItem('APP_TOKEN');
-    
-    // 清理舊版相容 keys
-    localStorage.removeItem('APP_USER_ROLE');
-    localStorage.removeItem('APP_USER_ID');
-    localStorage.removeItem('APP_USER_NAME');
-    localStorage.removeItem('APP_SESSION_TOKEN');
-    sessionStorage.removeItem('temp_unlock_key');
-    localStorage.removeItem('nm_auth_status');
+    clearAuthCredentials();
     
     // 派發全域登出事件，通知各模組清理暫存或跳轉
     window.dispatchEvent(new Event('app-unauthorized'));
@@ -99,7 +75,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
     const handleAuthChanged = () => {
       try {
-        const nextToken = localStorage.getItem('APP_TOKEN') || localStorage.getItem('APP_SESSION_TOKEN') || null;
+        const nextToken = getAuthToken();
         const savedUser = localStorage.getItem('APP_USER');
         const nextUser = savedUser ? JSON.parse(savedUser) : null;
         setToken(nextToken);
@@ -120,7 +96,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const apiFetch = useCallback(
     async <T = any>(action: string, payload: Record<string, any> = {}): Promise<{ success: boolean; data?: T; error?: string; [key: string]: any }> => {
       const apiUrl = getResolvedGasUrl();
-      const currentToken = token || localStorage.getItem('APP_TOKEN') || localStorage.getItem('APP_SESSION_TOKEN');
+      const currentToken = token || getAuthToken();
 
       const bodyData = {
         action,
@@ -228,15 +204,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setUser(loggedUser);
         setToken(res.token);
 
-        // 寫入新規格
+        // 寫入新規格與相容舊規格 Token
         localStorage.setItem('APP_USER', JSON.stringify(loggedUser));
-        localStorage.setItem('APP_TOKEN', res.token);
-
-        // 雙向相容舊規格
+        setAuthToken(res.token);
         localStorage.setItem('APP_USER_ROLE', loggedUser.role);
         localStorage.setItem('APP_USER_ID', loggedUser.userId);
         localStorage.setItem('APP_USER_NAME', loggedUser.name);
-        localStorage.setItem('APP_SESSION_TOKEN', res.token);
         localStorage.setItem('nm_auth_status', 'unlocked');
 
         // 同步伺服器權限矩陣至本地，避免多裝置設定脫鉤

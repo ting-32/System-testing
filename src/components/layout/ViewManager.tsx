@@ -1,14 +1,26 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { OrdersPage } from '../../pages/OrdersPage';
 import { CustomersPage } from '../../pages/CustomersPage';
 import { ProductsPage } from '../../pages/ProductsPage';
 import { SchedulePage } from '../../pages/SchedulePage';
-import { FinancePage } from '../../pages/FinancePage';
 import { WorkPage } from '../../pages/WorkPage';
-import { OrderDispatchPage } from '../../pages/OrderDispatchPage';
-import { ShieldAlert } from 'lucide-react';
+import { ShieldAlert, Loader2 } from 'lucide-react';
 import { usePermission } from '../../hooks/usePermission';
+
+const LazyFinancePage = lazy(() =>
+  import('../../pages/FinancePage').then(m => ({ default: m.FinancePage }))
+);
+const LazyOrderDispatchPage = lazy(() =>
+  import('../../pages/OrderDispatchPage').then(m => ({ default: m.OrderDispatchPage }))
+);
+
+const PageLoadingFallback = () => (
+  <div className="bg-white border border-slate-200 rounded-2xl p-8 flex items-center justify-center gap-2 text-sm font-bold text-slate-500 my-4">
+    <Loader2 className="w-4 h-4 animate-spin" />
+    載入中…
+  </div>
+);
 
 interface ViewManagerProps {
   activeTab: string;
@@ -94,7 +106,13 @@ export function ViewManager({ activeTab, ...props }: ViewManagerProps) {
           transition={{ duration: 0.2 }}
           className="space-y-6 relative"
         >
-          {canViewFinance ? <FinancePage {...props as any} /> : <PermissionDeniedCard label="財務與帳務報表" />}
+          {canViewFinance ? (
+            <Suspense fallback={<PageLoadingFallback />}>
+              <LazyFinancePage {...props as any} />
+            </Suspense>
+          ) : (
+            <PermissionDeniedCard label="財務與帳務報表" />
+          )}
         </motion.div>
       )}
 
@@ -120,7 +138,9 @@ export function ViewManager({ activeTab, ...props }: ViewManagerProps) {
           transition={{ duration: 0.2 }}
           className="space-y-6 relative"
         >
-          <OrderDispatchPage />
+          <Suspense fallback={<PageLoadingFallback />}>
+            <LazyOrderDispatchPage />
+          </Suspense>
         </motion.div>
       )}
     </AnimatePresence>

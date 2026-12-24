@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { showToast } from '../utils/toast';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Printer, Calendar, FileText, Building2 } from 'lucide-react';
 import { Customer, Order, Product, OrderStatus } from '../types';
@@ -287,13 +288,13 @@ export const CustomerReportModal: React.FC<CustomerReportModalProps> = ({
 
   const handlePrint = () => {
     if (reportOrders.length === 0) {
-      alert('目前沒有對帳單資料可供列印');
+      showToast('目前沒有對帳單資料可供列印', 'info');
       return;
     }
 
     const printWindow = window.open('', '_blank');
     if (!printWindow) {
-      alert('彈跳視窗被封鎖，無法開啟列印頁面');
+      showToast('彈跳視窗被封鎖，無法開啟列印頁面', 'error');
       return;
     }
 

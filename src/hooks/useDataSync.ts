@@ -2,7 +2,8 @@ import { useState, useEffect, useCallback, useRef, MutableRefObject } from 'reac
 import localforage from 'localforage';
 import { debounce } from 'lodash';
 import { Customer, Product, Order, OrderStatus, ToastType } from '../types';
-import { GAS_URL as DEFAULT_GAS_URL, APP_VERSION } from '../constants';
+import { APP_VERSION } from '../constants';
+import { getResolvedGasUrl, setResolvedGasUrl, setAuthToken } from '../utils/authStorage';
 import { formatDateStr, normalizeDate, safeNumber } from '../utils';
 import { container } from '../core/di/AppContainer';
 import { DataMapper } from '../core/mappers/DataMapper';
@@ -98,13 +99,7 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
     }
     return false;
   });
-  const [apiEndpoint, setApiEndpoint] = useState(() => {
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('nm_gas_url');
-      if (saved && saved !== 'undefined' && saved !== 'null' && saved.trim() !== '') return saved.trim();
-    }
-    return DEFAULT_GAS_URL;
-  });
+  const [apiEndpoint, setApiEndpoint] = useState(() => getResolvedGasUrl());
 
   useEffect(() => {
     container.updateApiEndpoint(apiEndpoint);
@@ -590,8 +585,7 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
         const userId = isOk.userId || isOk.user?.userId || (username || 'admin');
 
         if (userToken) {
-          localStorage.setItem('APP_TOKEN', userToken);
-          localStorage.setItem('APP_SESSION_TOKEN', userToken);
+          setAuthToken(userToken);
         }
         localStorage.setItem('APP_USER_ROLE', userRole);
         localStorage.setItem('APP_USER_NAME', userName);
@@ -625,7 +619,7 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
     setIsInitialLoading(true); // 重置載入狀態
     
     // 1. 保留 API 網址，因為同業換帳號不需要重新輸入網址
-    const currentEndpoint = localStorage.getItem('nm_gas_url');
+    const currentEndpoint = getResolvedGasUrl();
     
     // 2. 清除所有 LocalStorage 與 IndexedDB
     localStorage.clear();
@@ -633,7 +627,9 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
     await localforage.clear();
     
     // 3. 把 API 網址跟版本號救回來
-    if (currentEndpoint) localStorage.setItem('nm_gas_url', currentEndpoint);
+    if (currentEndpoint && currentEndpoint !== 'https://mock-api.local') {
+      setResolvedGasUrl(currentEndpoint);
+    }
     localStorage.setItem('nm_app_version', APP_VERSION);
     
     // 4. 通知使用者並讓畫面乾淨重整
@@ -672,7 +668,7 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
   };
 
   const handleSaveApiUrl = (newUrl: string) => { 
-    localStorage.setItem('nm_gas_url', newUrl.trim()); 
+    setResolvedGasUrl(newUrl);
     setApiEndpoint(newUrl.trim()); 
     container.updateApiEndpoint(newUrl.trim());
   };

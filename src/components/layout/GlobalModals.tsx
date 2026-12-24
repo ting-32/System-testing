@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Plus, Copy, MapPin, X, CheckCircle2, Check } from 'lucide-react';
+import { X, CheckCircle2, Check, Loader2 } from 'lucide-react';
+import { showToast } from '../../utils/toast';
 import { useUIStore } from '../../store/useUIStore';
 import { useAppStore } from '../../store/useAppStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
@@ -11,13 +12,25 @@ import { ConflictModal } from '../ConflictModal';
 import { VoiceInputModal } from '../VoiceInputModal';
 import { ConfirmModal } from '../ConfirmModal';
 import { DatePickerModal } from '../DatePickerModal';
-import { SettingsModal } from '../SettingsModal';
 import { TripManagerModal } from '../TripManagerModal';
 import { NetworkTimeoutModal } from '../NetworkTimeoutModal';
-import { SwipeableOrderCard } from '../SwipeableOrderCard';
-import { NotificationCenterModal } from '../NotificationCenterModal';
 import { AutoOrderDashboardModal } from '../modals/AutoOrderDashboardModal';
-import { buttonTap } from '../animations';
+
+const LazyNotificationCenterModal = lazy(() =>
+  import('../NotificationCenterModal').then(m => ({ default: m.NotificationCenterModal }))
+);
+const LazySettingsModal = lazy(() =>
+  import('../SettingsModal').then(m => ({ default: m.SettingsModal }))
+);
+
+const ModalLoadingFallback = () => (
+  <div className="fixed inset-0 z-[150] bg-black/25 backdrop-blur-[1px] flex items-center justify-center p-4">
+    <div className="bg-white rounded-2xl px-5 py-4 shadow-lg border border-slate-200 flex items-center gap-2.5 text-sm font-bold text-slate-700">
+      <Loader2 className="w-4 h-4 animate-spin text-slate-500" />
+      載入中…
+    </div>
+  </div>
+);
 
 import { CustomerFormModal } from '../modals/CustomerFormModal';
 
@@ -81,10 +94,13 @@ export function GlobalModals(props: GlobalModalsProps) {
 
   const availableTrips = props.availableTrips || [];
   
-  // 優先使用 props 傳入的資料，若無則從 store 提取
-  const customers = props.customers || useAppStore(s => s.customers);
-  const products = props.products || useAppStore(s => s.products);
-  const orders = props.orders || useAppStore(s => s.orders);
+  // 優先使用 props 傳入的資料，若無則從 store 提取（無條件呼叫 hook 避免 Hooks 數量不一致）
+  const storeCustomers = useAppStore(s => s.customers);
+  const storeProducts = useAppStore(s => s.products);
+  const storeOrders = useAppStore(s => s.orders);
+  const customers = props.customers || storeCustomers;
+  const products = props.products || storeProducts;
+  const orders = props.orders || storeOrders;
 
   const handleCustomerFormSubmit = async (formData: any) => {
     console.log("[DEBUG] handleCustomerFormSubmit called with:", formData);
@@ -95,11 +111,11 @@ export function GlobalModals(props: GlobalModalsProps) {
     
     // Add simple validation
     if (!formData.name) {
-      alert('請填寫客戶名稱');
+      showToast('請填寫客戶名稱', 'warning');
       return;
     }
     const isDuplicateName = customers.some(c => String(c.name || '').trim() === String(formData.name || '').trim() && c.id !== (props.isEditingCustomer === 'new' ? null : props.isEditingCustomer)); 
-    if (isDuplicateName) { alert('客戶名稱不可重複！'); return; }
+    if (isDuplicateName) { showToast('客戶名稱不可重複！', 'warning'); return; }
 
     const now = Date.now();
     const finalCustomer = { 
@@ -260,31 +276,37 @@ export function GlobalModals(props: GlobalModalsProps) {
         )}
       </AnimatePresence>
 
-      <NotificationCenterModal 
-        isOpen={ui.isNotificationCenterOpen} 
-        onClose={ui.closeNotificationCenter} 
-        customers={customers} 
-        products={products} 
-        lineChannelToken={notificationSettings.lineChannelToken || ''} 
-        setLineChannelToken={notificationSettings.setLineChannelToken}
-        lineUserId={notificationSettings.lineUserId || ''}
-        setLineUserId={notificationSettings.setLineUserId}
-        apiEndpoint={props.apiEndpoint || ""}
-      />
+      {ui.isNotificationCenterOpen && (
+        <Suspense fallback={<ModalLoadingFallback />}>
+          <LazyNotificationCenterModal 
+            isOpen={ui.isNotificationCenterOpen} 
+            onClose={ui.closeNotificationCenter} 
+            customers={customers} 
+            products={products} 
+            lineChannelToken={notificationSettings.lineChannelToken || ''} 
+            setLineChannelToken={notificationSettings.setLineChannelToken}
+            lineUserId={notificationSettings.lineUserId || ''}
+            setLineUserId={notificationSettings.setLineUserId}
+            apiEndpoint={props.apiEndpoint || ""}
+          />
+        </Suspense>
+      )}
 
       <AnimatePresence>
         {ui.isSettingsOpen && (
-          <SettingsModal 
-            onClose={ui.closeSettings} 
-            onSync={syncData} 
-            onSavePassword={handleChangePassword} 
-            currentUrl={props.apiEndpoint || ""} 
-            onSaveUrl={handleSaveApiUrl} 
-            layoutMode={props.layoutMode || "auto"} 
-            onLayoutModeChange={(mode) => {
-              if (props.setLayoutMode) props.setLayoutMode(mode);
-            }} 
-          />
+          <Suspense fallback={<ModalLoadingFallback />}>
+            <LazySettingsModal 
+              onClose={ui.closeSettings} 
+              onSync={syncData} 
+              onSavePassword={handleChangePassword} 
+              currentUrl={props.apiEndpoint || ""} 
+              onSaveUrl={handleSaveApiUrl} 
+              layoutMode={props.layoutMode || "auto"} 
+              onLayoutModeChange={(mode) => {
+                if (props.setLayoutMode) props.setLayoutMode(mode);
+              }} 
+            />
+          </Suspense>
         )}
       </AnimatePresence>
 

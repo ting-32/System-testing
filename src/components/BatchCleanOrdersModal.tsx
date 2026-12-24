@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 import { 
   Trash2, 
   AlertTriangle, 
@@ -10,10 +10,8 @@ import {
   Square, 
   X, 
   AlertCircle, 
-  CheckCircle2, 
   Loader2,
   ChevronRight,
-  RotateCcw,
   Search,
   Tag
 } from 'lucide-react';

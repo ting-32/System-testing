@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   X,
@@ -11,33 +11,36 @@ import {
   Sparkles,
   RefreshCw,
   CheckCircle2,
-  Smile,
-  Truck,
-  Star,
   Users,
-  ListChecks,
   Send,
-  ShieldAlert,
   ClipboardCheck,
   Edit3,
   Calendar
 } from 'lucide-react';
-import EmojiPicker from 'emoji-picker-react';
 import {
   Customer,
   Product,
   ReminderRule,
   ReminderDateMode,
-  ReminderOutputFormat,
   ReminderRecipientMode,
-  ReminderConditionStatus,
   DailyBriefingConfig
 } from '../types';
 import { NotificationLogViewer } from './NotificationLogViewer';
 import { DiagnosticFunnelModal } from './DiagnosticFunnelModal';
 import { BriefingTemplateEditor } from './Notification/BriefingTemplateEditor';
+import {
+  RuleBuilder,
+  QUICK_PRESET_META,
+  QuickPresetKind,
+  createRuleFromPreset,
+  findRuleForPreset,
+  summarizeScheduleDays
+} from './Notification/RuleBuilder';
 import { container } from '../core/di/AppContainer';
 import { fetchWithRetry } from '../utils/fetchUtils';
+import { getAuthToken } from '../utils/authStorage';
+import { getRoleLabel } from '../utils/roles';
+import { showToast } from '../utils/toast';
 import { useAuth } from '../context/AuthContext';
 import { broadcastDataChange } from '../services/firebaseSync';
 import { useSettingsStore, DEFAULT_DAILY_BRIEFING } from '../store/useSettingsStore';
@@ -112,7 +115,7 @@ function formatNextRunText(nextRun: Date | null): string {
 
 // 實時更新的下一班車徽章元件
 const NextRunIndicator = ({ rule }: { rule: ReminderRule }) => {
-  const [now, setNow] = useState(new Date());
+  const [, setNow] = useState(new Date());
 
   useEffect(() => {
     // 設定每 60 秒喚醒一次，重新設定當下時間來重算倒數
@@ -259,7 +262,7 @@ export const NotificationCenterModal: React.FC<Props> = ({
 
       // 2. 若外部傳入的 apiEndpoint 與 AuthContext 不同，補查一次指定端點並相容 data.staff 包裝
       if (apiEndpoint) {
-        const token = localStorage.getItem('APP_TOKEN') || localStorage.getItem('APP_SESSION_TOKEN') || '';
+        const token = getAuthToken() || '';
         for (const action of ['getAllUsers', 'getStaffList']) {
           try {
             const resp = await fetchWithRetry(apiEndpoint, {
@@ -376,11 +379,12 @@ export const NotificationCenterModal: React.FC<Props> = ({
     saveToGas(newRules, storeLineChannelToken ?? lineChannelToken, storeLineUserId ?? lineUserId);
   };
   
-  const handleDryRunRule = async (ruleId: string) => {
-    const targetRule = rules.find(r => r.id === ruleId);
+  const handleDryRunRule = async (ruleId: string, rulesOverride?: ReminderRule[]) => {
+    const activeRules = rulesOverride || rules;
+    const targetRule = activeRules.find(r => r.id === ruleId);
     const needsDefaultAdminId = !targetRule?.recipientMode || targetRule.recipientMode === 'DEFAULT_ADMIN';
     if (!apiEndpoint || !lineChannelToken || (needsDefaultAdminId && !lineUserId)) {
-      alert(needsDefaultAdminId ? '請填寫完整 Token 與預設 User ID' : '請先填寫 LINE Channel Access Token');
+      showToast(needsDefaultAdminId ? '請填寫完整 Token 與預設 User ID' : '請先填寫 LINE Channel Access Token', 'warning');
       return;
     }
     
@@ -391,7 +395,7 @@ export const NotificationCenterModal: React.FC<Props> = ({
     
     try {
       container.updateApiEndpoint(apiEndpoint);
-      await saveToGas(rules, lineChannelToken, lineUserId);
+      await saveToGas(activeRules, lineChannelToken, lineUserId);
       const res = await container.logRepo.runDryRun(ruleId);
       if (res?.data) {
         setDryRunResult(res.data);
@@ -401,7 +405,7 @@ export const NotificationCenterModal: React.FC<Props> = ({
       }
     } catch(err: any) {
       console.error(err);
-      alert('推演時發生錯誤: ' + err.message);
+      showToast('推演時發生錯誤: ' + err.message, 'error');
       setIsFunnelOpen(false);
     } finally {
       setIsDryRunning(false);
@@ -455,19 +459,19 @@ export const NotificationCenterModal: React.FC<Props> = ({
     const activeToken = (storeLineChannelToken || lineChannelToken || '').trim();
     const activeUserId = (storeLineUserId || lineUserId || '').trim();
     if (!apiEndpoint || !activeToken) {
-      alert('請先於「LINE 設定」填寫 Channel Access Token');
+      showToast('請先於「LINE 設定」填寫 Channel Access Token', 'warning');
       return false;
     }
     if (target.groupBy === 'BY_TRIP' && !activeUserId) {
-      alert('「預設管理員／群組」模式需填寫預設 User ID');
+      showToast('「預設管理員／群組」模式需填寫預設 User ID', 'warning');
       return false;
     }
     if (target.groupBy === 'SPECIFIC_STAFF' && (!target.targetStaffIds || target.targetStaffIds.length === 0)) {
-      alert('請先在「簡報分組與接收對象」勾選至少 1 位系統用戶！');
+      showToast('請先在「簡報分組與接收對象」勾選至少 1 位系統用戶！', 'warning');
       return false;
     }
     if (target.briefingMode === 'CUSTOM_TEMPLATE' && (!target.includedCustomerIds || target.includedCustomerIds.length === 0)) {
-      alert('請先在「① 添加要通知的店家」至少選取 1 家店家！');
+      showToast('請先在「① 添加要通知的店家」至少選取 1 家店家！', 'warning');
       return false;
     }
     return true;
@@ -476,7 +480,7 @@ export const NotificationCenterModal: React.FC<Props> = ({
   const handleSaveBriefing = async () => {
     if (!editingBriefing) return;
     if (editingBriefing.groupBy === 'SPECIFIC_STAFF' && (!editingBriefing.targetStaffIds || editingBriefing.targetStaffIds.length === 0)) {
-      alert('已選擇「指定系統用戶接收」，請至少勾選 1 位接收用戶！');
+      showToast('已選擇「指定系統用戶接收」，請至少勾選 1 位接收用戶！', 'warning');
       return;
     }
     const { nextList } = upsertBriefingList(editingBriefing);
@@ -489,9 +493,9 @@ export const NotificationCenterModal: React.FC<Props> = ({
         nextList
       );
       setEditingBriefing(null);
-      alert('出車簡報設定已儲存至雲端！');
+      showToast('出車簡報設定已儲存至雲端！', 'success');
     } catch (e: any) {
-      alert('儲存簡報設定失敗：' + (e?.message || '網路異常'));
+      showToast('儲存簡報設定失敗：' + (e?.message || '網路異常'), 'error');
     }
   };
 
@@ -528,7 +532,7 @@ export const NotificationCenterModal: React.FC<Props> = ({
       if (editingBriefing && editingBriefing.id === finalized.id) {
         setEditingBriefing(finalized);
       }
-      const token = localStorage.getItem('APP_TOKEN') || localStorage.getItem('APP_SESSION_TOKEN') || '';
+      const token = getAuthToken() || '';
       const res = await fetchWithRetry(apiEndpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -542,7 +546,7 @@ export const NotificationCenterModal: React.FC<Props> = ({
       setDryRunResult(json?.data ?? json);
     } catch (err: any) {
       console.error(err);
-      alert('推演出車簡報時發生錯誤: ' + (err?.message || '未知錯誤'));
+      showToast('推演出車簡報時發生錯誤: ' + (err?.message || '未知錯誤'), 'error');
       setIsFunnelOpen(false);
     } finally {
       setIsDryRunning(false);
@@ -561,7 +565,7 @@ export const NotificationCenterModal: React.FC<Props> = ({
       if (editingBriefing && editingBriefing.id === finalized.id) {
         setEditingBriefing(finalized);
       }
-      const token = localStorage.getItem('APP_TOKEN') || localStorage.getItem('APP_SESSION_TOKEN') || '';
+      const token = getAuthToken() || '';
       const res = await fetchWithRetry(apiEndpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -575,15 +579,15 @@ export const NotificationCenterModal: React.FC<Props> = ({
       const firstResult = Array.isArray(json?.data) ? json.data[0] : json?.data;
       if (json?.success) {
         if (firstResult?.status === 'SKIPPED') {
-          alert(`「${finalized.name}」未發送：${firstResult?.details?.reason || '條件未達成'}`);
+          showToast(`「${finalized.name}」未發送：${firstResult?.details?.reason || '條件未達成'}`, 'warning');
         } else {
-          alert(`已成功發送「${finalized.name}」！收件人：${firstResult?.details?.recipients || '已推播'}`);
+          showToast(`已成功發送「${finalized.name}」！收件人：${firstResult?.details?.recipients || '已推播'}`, 'success');
         }
       } else {
-        alert('發送失敗: ' + (json?.message || json?.error || '未知錯誤'));
+        showToast('發送失敗: ' + (json?.message || json?.error || '未知錯誤'), 'error');
       }
     } catch (err: any) {
-      alert('發送時發生錯誤: ' + (err?.message || '未知錯誤'));
+      showToast('發送時發生錯誤: ' + (err?.message || '未知錯誤'), 'error');
     } finally {
       setIsSaving(false);
     }
@@ -593,7 +597,7 @@ export const NotificationCenterModal: React.FC<Props> = ({
     if (!currentDryRunRuleId) return;
     setIsSaving(true);
     try {
-      const token = localStorage.getItem('APP_TOKEN') || localStorage.getItem('APP_SESSION_TOKEN') || '';
+      const token = getAuthToken() || '';
       const isBriefing = Boolean(dryRunBriefingTarget) || currentDryRunRuleId === 'DAILY_BRIEFING';
       const briefingPayload = dryRunBriefingTarget || dailyBriefings[0] || dailyBriefing;
       const res = await fetchWithRetry(apiEndpoint, {
@@ -609,19 +613,19 @@ export const NotificationCenterModal: React.FC<Props> = ({
       const firstResult = Array.isArray(data?.data) ? data.data[0] : data?.data;
       if (data.success) {
         if (isBriefing && firstResult?.status === 'SKIPPED') {
-          alert(`「${briefingPayload?.name || '今日出車簡報'}」未發送（已記錄於執行日誌）：\n${firstResult?.details?.reason || '今日無有效訂單'}`);
+          showToast(`「${briefingPayload?.name || '今日出車簡報'}」未發送（已記錄於執行日誌）：\n${firstResult?.details?.reason || '今日無有效訂單'}`, 'warning');
         } else if (isBriefing && firstResult?.status === 'ERROR') {
-          alert(`發送失敗（已記錄於執行日誌）：${firstResult?.details?.Error || '未知錯誤'}`);
+          showToast(`發送失敗（已記錄於執行日誌）：${firstResult?.details?.Error || '未知錯誤'}`, 'error');
         } else {
-          alert(isBriefing ? '今日出車簡報已立即發送！請確認 LINE 訊息。' : '測試觸發指令已送出！應會立即發送 LINE 訊息。');
+          showToast(isBriefing ? '今日出車簡報已立即發送！請確認 LINE 訊息。' : '測試觸發指令已送出！應會立即發送 LINE 訊息。', 'success');
         }
         setIsFunnelOpen(false);
         setDryRunBriefingTarget(null);
       } else {
-        alert('測試失敗: ' + (data.message || data.error || '未知錯誤'));
+        showToast('測試失敗: ' + (data.message || data.error || '未知錯誤'), 'error');
       }
     } catch(err: any) {
-      alert('測試時發生錯誤: ' + err.message);
+      showToast('測試時發生錯誤: ' + err.message, 'error');
     } finally {
       setIsSaving(false);
     }
@@ -632,15 +636,15 @@ export const NotificationCenterModal: React.FC<Props> = ({
     const trimmedUserId = lineUserId.trim();
     const trimmedLiffId = liffIdInput.trim();
     if (!apiEndpoint || !trimmedToken || !trimmedUserId) {
-      alert('請填寫完整 Token 與 User ID');
+      showToast('請填寫完整 Token 與 User ID', 'warning');
       return;
     }
     useSettingsStore.getState().setLineSettings(trimmedToken, trimmedUserId, trimmedLiffId);
     try {
       await saveToGas(rules, trimmedToken, trimmedUserId, true, undefined, trimmedLiffId);
-      alert('LINE 串接設定已儲存至雲端！');
+      showToast('LINE 串接設定已儲存至雲端！', 'success');
     } catch (e: any) {
-      alert('儲存設定失敗：' + (e?.message || '網路異常'));
+      showToast('儲存設定失敗：' + (e?.message || '網路異常'), 'error');
     }
   };
 
@@ -649,7 +653,7 @@ export const NotificationCenterModal: React.FC<Props> = ({
     const trimmedUserId = lineUserId.trim();
     const trimmedLiffId = liffIdInput.trim();
     if (!apiEndpoint || !trimmedToken || !trimmedUserId) {
-      alert('請填寫完整 Token 與 User ID');
+      showToast('請填寫完整 Token 與 User ID', 'warning');
       return;
     }
     // 原子化寫入本地 Store 與 localStorage，避免閉包殘留舊值
@@ -666,9 +670,9 @@ export const NotificationCenterModal: React.FC<Props> = ({
         lineUserId: trimmedUserId
       });
       useSettingsStore.getState().markLocalUpdate();
-      alert('已成功儲存並發送測試訊息，請確認您的 LINE！');
+      showToast('已成功儲存並發送測試訊息，請確認您的 LINE！', 'success');
     } catch(e: any) {
-      alert('執行失敗：' + (e?.message || '未知錯誤'));
+      showToast('執行失敗：' + (e?.message || '未知錯誤'), 'error');
     } finally {
       setIsSaving(false);
     }
@@ -953,7 +957,7 @@ export const NotificationCenterModal: React.FC<Props> = ({
     const trimmedToken = (storeLineChannelToken || lineChannelToken || '').trim();
     const trimmedLiffId = (liffIdInput || storeLineLiffId || '').trim();
     if (!apiEndpoint || !trimmedToken) {
-      alert('請先填入有效的 LINE Channel Access Token 並儲存設定');
+      showToast('請先填入有效的 LINE Channel Access Token 並儲存設定', 'warning');
       return;
     }
     setIsDeployingRichMenu(true);
@@ -967,12 +971,12 @@ export const NotificationCenterModal: React.FC<Props> = ({
         liffId: trimmedLiffId,
       });
       if (res?.success) {
-        alert(res.message || 'LINE 底部圖文選單部署成功！請重新開啟 LINE 聊天室即可看到 5 格大按鈕選單。');
+        showToast(res.message || 'LINE 底部圖文選單部署成功！請重新開啟 LINE 聊天室即可看到 5 格大按鈕選單。', 'success');
       } else {
-        alert('部署失敗：' + (res?.error || '未知錯誤'));
+        showToast('部署失敗：' + (res?.error || '未知錯誤'), 'error');
       }
     } catch (e: any) {
-      alert('部署圖文選單時發生錯誤：' + (e?.message || '未知錯誤'));
+      showToast('部署圖文選單時發生錯誤：' + (e?.message || '未知錯誤'), 'error');
     } finally {
       setIsDeployingRichMenu(false);
     }
@@ -990,7 +994,7 @@ export const NotificationCenterModal: React.FC<Props> = ({
   const handleSaveEdgeConfig = async () => {
     if (!apiEndpoint) return;
     if (!edgeConfigured && edgeSecretInput.trim().length < 16) {
-      alert('請輸入至少 16 字元的 Edge Shared Secret（可點左側「🎲 隨機產生」自動生成）');
+      showToast('請輸入至少 16 字元的 Edge Shared Secret（可點左側「🎲 隨機產生」自動生成）', 'warning');
       return;
     }
     setIsSyncingEdgeMirror(true);
@@ -1002,12 +1006,12 @@ export const NotificationCenterModal: React.FC<Props> = ({
       const payload = res?.data && typeof res.data === 'object' ? { ...res.data, ...res } : res;
       if (payload?.success) {
         setEdgeConfigured(true);
-        alert(payload.message || 'Edge Webhook 設定已儲存並完成 Firebase 鏡像同步！');
+        showToast(payload.message || 'Edge Webhook 設定已儲存並完成 Firebase 鏡像同步！', 'success');
       } else {
-        alert('設定失敗：' + (payload?.error || '未知錯誤'));
+        showToast('設定失敗：' + (payload?.error || '未知錯誤'), 'error');
       }
     } catch (e: any) {
-      alert('設定 Edge Webhook 失敗：' + (e?.message || '網路異常'));
+      showToast('設定 Edge Webhook 失敗：' + (e?.message || '網路異常'), 'error');
     } finally {
       setIsSyncingEdgeMirror(false);
     }
@@ -1020,12 +1024,12 @@ export const NotificationCenterModal: React.FC<Props> = ({
       const res: any = await apiFetch('syncEdgeMirror');
       const payload = res?.data && typeof res.data === 'object' ? { ...res.data, ...res } : res;
       if (payload?.success) {
-        alert(payload.message || 'Firebase 即時鏡像同步完成！');
+        showToast(payload.message || 'Firebase 即時鏡像同步完成！', 'success');
       } else {
-        alert('同步失敗：' + (payload?.error || '未知錯誤'));
+        showToast('同步失敗：' + (payload?.error || '未知錯誤'), 'error');
       }
     } catch (e: any) {
-      alert('同步失敗：' + (e?.message || '網路異常'));
+      showToast('同步失敗：' + (e?.message || '網路異常'), 'error');
     } finally {
       setIsSyncingEdgeMirror(false);
     }
@@ -1053,28 +1057,35 @@ export const NotificationCenterModal: React.FC<Props> = ({
       .map(c => c.id);
   };
 
+  const upsertPresetRule = (kind: QuickPresetKind, patch: Partial<ReminderRule>): { rule: ReminderRule; nextRules: ReminderRule[] } => {
+    const existing = findRuleForPreset(rules, kind);
+    const updated: ReminderRule = existing
+      ? { ...existing, ...patch }
+      : createRuleFromPreset(kind, patch);
+    const nextRules = existing
+      ? rules.map(r => (r.id === existing.id ? updated : r))
+      : [...rules, updated];
+    saveRules(nextRules);
+    return { rule: updated, nextRules };
+  };
+
+  const handleDryRunPreset = (kind: QuickPresetKind) => {
+    const existing = findRuleForPreset(rules, kind);
+    if (existing) {
+      handleDryRunRule(existing.id);
+      return;
+    }
+    const { rule, nextRules } = upsertPresetRule(kind, { isActive: true });
+    handleDryRunRule(rule.id, nextRules);
+  };
+
   const handleCreateRule = () => {
-    setEditingRule({
-      id: Date.now().toString(),
-      name: '今日出車配送明細',
-      schedule: ['1', '2', '3', '4', '5', '6'],
-      targetDateMode: 'TODAY',
-      targetOrderDays: [],
-      conditions: [{
-        customers: [],
-        status: 'ACTIVE_ORDERS',
-        products: []
-      }],
-      timeToNotify: '06:00',
-      isActive: true,
-      customMessage: '',
-      outputFormat: 'DELIVERY_MANIFEST',
-      includeItemTotals: true,
-      recipientMode: 'ASSIGNED_DRIVER',
-      targetStaffIds: [],
-      fallbackToAdminIfUnassigned: true,
-      priorityCustomerIds: []
-    });
+    setEditingRule(
+      createRuleFromPreset('evening_unordered', {
+        id: Date.now().toString(),
+        name: ''
+      })
+    );
   };
 
   const statusTextMap: Record<string, string> = {
@@ -1463,100 +1474,267 @@ export const NotificationCenterModal: React.FC<Props> = ({
                       products={products}
                       staffList={staffList}
                       findRegularBuyerIdsForProducts={findRegularBuyerIdsForProducts}
-                      onSave={() => {
-                        const updated = rules.filter(r => r.id !== editingRule.id);
-                        saveRules([...updated, editingRule]);
+                      onSave={(normalizedRule) => {
+                        const updated = rules.filter(r => r.id !== normalizedRule.id);
+                        saveRules([...updated, normalizedRule]);
                         setEditingRule(null);
                       }}
                       onCancel={() => setEditingRule(null)}
-                      previewText={calculatePreview(editingRule)}
+                      previewText={calculatePreview({ ...editingRule, outputFormat: 'SUMMARY_NAMES', includeItemTotals: false })}
                     />
                   </>
-                ) : (
-                  <>
-                    <AnimatePresence mode="popLayout">
-                      {rules.map(rule => {
-                        const dateMode: ReminderDateMode = rule.targetDateMode || (rule.targetOrderDays && rule.targetOrderDays.length > 0 ? 'WEEKDAYS' : 'TOMORROW');
-                        const dateBadge = dateMode === 'TODAY' ? '今日配送' : dateMode === 'TOMORROW' ? '明日訂單' : '指定星期';
-                        const isPureUnordered = (rule.conditions || []).length > 0 && (rule.conditions || []).every(c => c.status === 'UNORDERED');
-                        const hasOnlyRegularBuyers = (rule.conditions || []).some(c => c.onlyRegularBuyers);
-                        const formatBadge = isPureUnordered
-                          ? '漏單／未訂提醒'
-                          : rule.outputFormat === 'DELIVERY_MANIFEST'
-                          ? '配送明細表'
-                          : '精簡名單';
-                        const recipientBadge =
-                          rule.recipientMode === 'ASSIGNED_DRIVER'
-                            ? '依指派司機拆發'
-                            : rule.recipientMode === 'SPECIFIC_STAFF'
-                            ? `指定同仁 (${rule.targetStaffIds?.length || 0})`
-                            : '預設管理員';
+                ) : (() => {
+                  const presetKinds: QuickPresetKind[] = ['evening_unordered'];
+                  const matchedPresetIds = new Set(
+                    presetKinds
+                      .map(k => findRuleForPreset(rules, k)?.id)
+                      .filter((id): id is string => Boolean(id))
+                  );
+                  const customRules = rules.filter(r => !matchedPresetIds.has(r.id));
 
-                        return (
-                        <motion.div 
-                          layout
-                          key={rule.id}
-                          initial={{ opacity: 0, scale: 0.95, y: -20 }}
-                          animate={{ opacity: 1, scale: 1, y: 0 }}
-                          exit={{ opacity: 0, scale: 0.9, transition: { duration: 0.15 } }}
-                          transition={{ type: 'spring', stiffness: 300, damping: 25 }}
-                          className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm relative overflow-hidden mb-4"
-                        >
-                          <div className="flex justify-between items-start mb-2 gap-2">
-                            <div className="min-w-0">
-                              <h3 className="font-bold text-slate-800 text-base flex items-center gap-2 flex-wrap">
-                                <span className="truncate">{rule.name}</span>
-                                {!rule.isActive && <span className="text-[10px] bg-slate-100 text-slate-500 px-2 py-0.5 rounded-full">已停用</span>}
-                              </h3>
-                              <div className="flex flex-wrap gap-1.5 mt-1.5">
-                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${dateMode === 'TODAY' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-indigo-50 text-indigo-700 border-indigo-200'}`}>
-                                  {dateBadge}
-                                </span>
-                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${isPureUnordered ? 'bg-rose-50 text-rose-700 border-rose-200' : 'bg-amber-50 text-amber-700 border-amber-200'}`}>
-                                  {formatBadge}
-                                </span>
-                                {hasOnlyRegularBuyers && (
-                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-teal-50 text-teal-700 border border-teal-200">
-                                    限常購品項店家
-                                  </span>
-                                )}
-                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200">
-                                  {recipientBadge}
-                                </span>
-                                {(rule.priorityCustomerIds?.length || 0) > 0 && (
-                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200">
-                                    🚨 置頂 {rule.priorityCustomerIds!.length} 家
-                                  </span>
-                                )}
+                  const normalizeTime = (val: string) => {
+                    if (val && val.includes(':')) {
+                      const [h, m] = val.split(':');
+                      return `${h.padStart(2, '0')}:${m.padStart(2, '0')}`;
+                    }
+                    return val;
+                  };
+
+                  return (
+                    <>
+                      {/* 常用預設卡片（Apple 提醒事項 + Slack 路線：開關 + 改時間 + 選對象即可用） */}
+                      <div className="space-y-3">
+                        <div className="flex items-baseline justify-between px-1">
+                          <h3 className="text-xs font-bold text-slate-500">常用提醒</h3>
+                          <span className="text-[11px] text-slate-400">出車明細請至「出車簡報」設定</span>
+                        </div>
+
+                        {presetKinds.map(kind => {
+                          const meta = QUICK_PRESET_META[kind];
+                          const boundRule = findRuleForPreset(rules, kind);
+                          const isActive = Boolean(boundRule?.isActive);
+                          const currentTime = boundRule?.timeToNotify || meta.defaultTime;
+                          const rawRecipient = boundRule?.recipientMode || meta.defaultRecipient;
+                          const currentRecipient: ReminderRecipientMode =
+                            rawRecipient === 'ASSIGNED_DRIVER' ? 'DEFAULT_ADMIN' : rawRecipient;
+                          const staffCount = boundRule?.targetStaffIds?.length || 0;
+                          const scheduleSummary = boundRule
+                            ? summarizeScheduleDays(boundRule.schedule)
+                            : '週一至六';
+
+                          return (
+                            <div
+                              key={kind}
+                              className={`bg-white border rounded-2xl p-4 transition-colors ${
+                                isActive ? 'border-slate-200' : 'border-slate-200/80'
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-3">
+                                <div className="min-w-0">
+                                  <h4 className="font-bold text-slate-900 text-base leading-snug">
+                                    {meta.title}
+                                  </h4>
+                                  <p className="text-xs text-slate-500 mt-0.5">{meta.subtitle}</p>
+                                </div>
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={isActive}
+                                  aria-label={isActive ? `停用${meta.title}` : `啟用${meta.title}`}
+                                  onClick={() => upsertPresetRule(kind, { isActive: !isActive })}
+                                  className={`relative inline-flex h-8 w-14 shrink-0 items-center rounded-full transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                                    isActive ? 'bg-emerald-500' : 'bg-slate-300'
+                                  }`}
+                                >
+                                  <span
+                                    className={`inline-block h-6 w-6 transform rounded-full bg-white shadow transition-transform ${
+                                      isActive ? 'translate-x-7' : 'translate-x-1'
+                                    }`}
+                                  />
+                                </button>
                               </div>
-                              <NextRunIndicator rule={rule} />
+
+                              <div className="grid grid-cols-2 gap-2.5 mt-3.5">
+                                <input
+                                  type="time"
+                                  aria-label={`${meta.title}提醒時間`}
+                                  value={currentTime}
+                                  onChange={e => {
+                                    const nextTime = normalizeTime(e.target.value);
+                                    if (!nextTime) return;
+                                    upsertPresetRule(kind, { timeToNotify: nextTime });
+                                  }}
+                                  className="w-full min-h-[44px] px-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-slate-900 tabular-nums outline-none focus:border-slate-400"
+                                />
+                                <select
+                                  aria-label={`${meta.title}推播對象`}
+                                  value={currentRecipient}
+                                  onChange={e => {
+                                    const nextMode = e.target.value as ReminderRecipientMode;
+                                    const { rule: nextRule } = upsertPresetRule(kind, {
+                                      recipientMode: nextMode
+                                    });
+                                    if (nextMode === 'SPECIFIC_STAFF' && (!nextRule.targetStaffIds || nextRule.targetStaffIds.length === 0)) {
+                                      setEditingRule(nextRule);
+                                    }
+                                  }}
+                                  className="w-full min-h-[44px] px-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium text-slate-800 outline-none focus:border-slate-400"
+                                >
+                                  <option value="DEFAULT_ADMIN">預設管理員</option>
+                                  <option value="SPECIFIC_STAFF">
+                                    {staffCount > 0 ? `指定同仁 (${staffCount})` : '指定同仁…'}
+                                  </option>
+                                </select>
+                              </div>
+
+                              <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                                <span className="text-xs text-slate-500 truncate tabular-nums">
+                                  {isActive ? `${scheduleSummary} · ${meta.metaLine}` : `未啟用 · ${meta.metaLine}`}
+                                </span>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDryRunPreset(kind)}
+                                    className="min-h-[36px] px-2.5 text-xs font-semibold text-indigo-600 hover:bg-indigo-50 rounded-lg flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                                  >
+                                    <Sparkles className="w-3.5 h-3.5" />
+                                    診斷
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingRule(boundRule || createRuleFromPreset(kind))}
+                                    className="min-h-[36px] px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 rounded-lg whitespace-nowrap cursor-pointer"
+                                  >
+                                    進階
+                                  </button>
+                                </div>
+                              </div>
                             </div>
-                            <div className="flex gap-2 items-center shrink-0">
-                              <button onClick={() => handleDryRunRule(rule.id)} className="text-indigo-600 text-[11px] px-2 py-1 flex items-center gap-1 bg-indigo-50 hover:bg-indigo-100 rounded-md font-semibold transition-colors">
-                                <Sparkles className="w-3 h-3" />
-                                診斷
-                              </button>
-                              <button onClick={() => setEditingRule(rule)} className="text-amber-600 text-sm font-semibold hover:underline border-l border-slate-200 pl-2">編輯</button>
-                              <button onClick={() => saveRules(rules.filter(r => r.id !== rule.id))} className="text-rose-500 text-sm pl-1"><Trash2 className="w-4 h-4"/></button>
-                            </div>
-                          </div>
-                          <p className="text-xs text-slate-600 mt-2 bg-slate-50 p-2.5 rounded-xl whitespace-pre-line leading-relaxed max-h-36 overflow-y-auto">
-                            {calculatePreview(rule)}
-                          </p>
-                        </motion.div>
-                        );
-                      })}
-                    </AnimatePresence>
-                    
-                    <button
-                      onClick={handleCreateRule}
-                      className="w-full py-4 border-2 border-dashed border-slate-300 rounded-2xl text-slate-500 hover:bg-amber-50 hover:border-amber-300 hover:text-amber-600 transition-all flex items-center justify-center gap-2 font-semibold"
-                    >
-                      <Plus className="w-5 h-5" />
-                      新增提醒規則
-                    </button>
-                  </>
-                )}
+                          );
+                        })}
+                      </div>
+
+                      {/* 其他自訂規則 */}
+                      {customRules.length > 0 && (
+                        <div className="space-y-3 pt-2">
+                          <h3 className="text-xs font-bold text-slate-500 px-1">其他自訂規則</h3>
+                          <AnimatePresence mode="popLayout">
+                            {customRules.map(rule => {
+                              const dateMode: ReminderDateMode =
+                                rule.targetDateMode ||
+                                (rule.targetOrderDays && rule.targetOrderDays.length > 0 ? 'WEEKDAYS' : 'TOMORROW');
+                              const dateText =
+                                dateMode === 'TODAY' ? '今日' : dateMode === 'TOMORROW' ? '明日' : '指定日';
+                              const isPureUnordered =
+                                (rule.conditions || []).length > 0 &&
+                                (rule.conditions || []).every(c => c.status === 'UNORDERED');
+                              const formatText = isPureUnordered
+                                ? '漏單提醒'
+                                : rule.outputFormat === 'DELIVERY_MANIFEST'
+                                ? '配送明細（舊版）'
+                                : '精簡名單';
+                              const recipientText =
+                                rule.recipientMode === 'ASSIGNED_DRIVER'
+                                  ? '指派司機'
+                                  : rule.recipientMode === 'SPECIFIC_STAFF'
+                                  ? `指定同仁 ${rule.targetStaffIds?.length || 0} 人`
+                                  : '預設管理員';
+                              const metaParts = [dateText, formatText, recipientText];
+                              if ((rule.priorityCustomerIds?.length || 0) > 0) {
+                                metaParts.push(`置頂 ${rule.priorityCustomerIds!.length} 家`);
+                              }
+
+                              return (
+                                <motion.div
+                                  layout
+                                  key={rule.id}
+                                  initial={{ opacity: 0, scale: 0.98, y: -12 }}
+                                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                                  exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.15 } }}
+                                  transition={{ type: 'spring', stiffness: 300, damping: 25 }}
+                                  className="bg-white border border-slate-200 rounded-2xl p-4"
+                                >
+                                  <div className="flex justify-between items-start gap-3">
+                                    <div className="min-w-0">
+                                      <h4 className="font-bold text-slate-900 text-base truncate">
+                                        {rule.name || '未命名規則'}
+                                      </h4>
+                                      <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                                        {metaParts.join(' · ')}
+                                      </p>
+                                      <NextRunIndicator rule={rule} />
+                                    </div>
+                                    <button
+                                      type="button"
+                                      role="switch"
+                                      aria-checked={Boolean(rule.isActive)}
+                                      aria-label={rule.isActive ? `停用${rule.name}` : `啟用${rule.name}`}
+                                      onClick={() =>
+                                        saveRules(
+                                          rules.map(r =>
+                                            r.id === rule.id ? { ...r, isActive: !r.isActive } : r
+                                          )
+                                        )
+                                      }
+                                      className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                                        rule.isActive ? 'bg-emerald-500' : 'bg-slate-300'
+                                      }`}
+                                    >
+                                      <span
+                                        className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                                          rule.isActive ? 'translate-x-6' : 'translate-x-1'
+                                        }`}
+                                      />
+                                    </button>
+                                  </div>
+
+                                  <p className="text-xs text-slate-600 mt-3 bg-slate-50 p-2.5 rounded-xl whitespace-pre-line leading-relaxed max-h-28 overflow-y-auto">
+                                    {calculatePreview(rule)}
+                                  </p>
+
+                                  <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-end gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDryRunRule(rule.id)}
+                                      className="min-h-[36px] px-2.5 text-xs font-semibold text-indigo-600 hover:bg-indigo-50 rounded-lg flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                                    >
+                                      <Sparkles className="w-3.5 h-3.5" />
+                                      診斷
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingRule(rule)}
+                                      className="min-h-[36px] px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 rounded-lg whitespace-nowrap cursor-pointer"
+                                    >
+                                      編輯
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-label={`刪除${rule.name}`}
+                                      onClick={() => saveRules(rules.filter(r => r.id !== rule.id))}
+                                      className="min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer"
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  </div>
+                                </motion.div>
+                              );
+                            })}
+                          </AnimatePresence>
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={handleCreateRule}
+                        className="w-full min-h-[48px] border border-dashed border-slate-300 rounded-2xl text-slate-600 hover:bg-slate-100/80 hover:border-slate-400 transition-colors flex items-center justify-center gap-2 text-sm font-bold cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                        新增自訂規則
+                      </button>
+                    </>
+                  );
+                })()}
               </div>
             )}
 
@@ -1573,11 +1751,6 @@ export const NotificationCenterModal: React.FC<Props> = ({
                 { label: '六', val: '6' }
               ];
 
-              const roleLabelMap: Record<string, string> = {
-                admin: '管理員',
-                manager: '領班',
-                staff: '員工'
-              };
 
               const resolveStaffName = (staffId: string, namesMap?: Record<string, string>) => {
                 const found = staffList.find(s => s.userId === staffId);
@@ -2130,7 +2303,7 @@ export const NotificationCenterModal: React.FC<Props> = ({
                                     <div className="flex items-center justify-between gap-1">
                                       <span className="truncate font-semibold">{s.name}</span>
                                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 shrink-0">
-                                        {roleLabelMap[String(s.role).toLowerCase()] || s.role}
+                                        {getRoleLabel(s.role)}
                                       </span>
                                     </div>
                                     <div className="text-[10px] mt-0.5">
@@ -2474,7 +2647,7 @@ export const NotificationCenterModal: React.FC<Props> = ({
                              type="button"
                              onClick={() => {
                                navigator.clipboard?.writeText(edgeSecretInput.trim());
-                               alert('已複製 Edge Shared Secret！請記得同步貼到 Cloudflare Worker 的 EDGE_SHARED_SECRET');
+                               showToast('已複製 Edge Shared Secret！請記得同步貼到 Cloudflare Worker 的 EDGE_SHARED_SECRET', 'success');
                              }}
                              className="shrink-0 px-3 py-2 bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 rounded-lg text-xs font-bold whitespace-nowrap"
                            >
@@ -2545,963 +2718,3 @@ export const NotificationCenterModal: React.FC<Props> = ({
   );
 };
 
-// Sub-component for editing a rule
-const RuleBuilder = ({ rule, setRule, customers, products, staffList = [], findRegularBuyerIdsForProducts, onSave, onCancel, previewText }: any) => {
-  const [activePicker, setActivePicker] = useState<{index: number, type: 'customers' | 'products' | 'priority'} | null>(null);
-  const [searchTerm, setSearchTerm] = useState('');
-  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
-  const [validationError, setValidationError] = useState<string | null>(null);
-  const emojiPickerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (emojiPickerRef.current && !emojiPickerRef.current.contains(event.target as Node)) {
-        setShowEmojiPicker(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
-
-  const onEmojiClick = (emojiData: any) => {
-    setRule({
-      ...rule,
-      customMessage: (rule.customMessage || '') + emojiData.emoji
-    });
-  };
-
-  const addConditionGroup = (operator: 'AND' | 'OR') => {
-    setRule({
-      ...rule,
-      conditions: [...rule.conditions, { operator, customers: [], status: 'ACTIVE_ORDERS' as ReminderConditionStatus, products: [] }]
-    });
-  };
-
-  const toggleDay = (dayStr: string) => {
-    let curr = [...(rule.schedule || [])];
-    if (curr.includes(dayStr)) {
-      curr = curr.filter(d => d !== dayStr);
-    } else {
-      curr.push(dayStr);
-    }
-    setRule({...rule, schedule: curr});
-  };
-
-  const toggleTargetDay = (dayStr: string) => {
-    let curr = [...(rule.targetOrderDays || [])];
-    if (curr.includes(dayStr)) {
-      curr = curr.filter(d => d !== dayStr);
-    } else {
-      curr.push(dayStr);
-    }
-    setRule({...rule, targetOrderDays: curr});
-  };
-
-  const toggleItem = (cIdx: number, type: 'customers' | 'products', val: string) => {
-    const newConds = [...rule.conditions];
-    const targetCond = { ...newConds[cIdx] }; 
-
-    let arr = [...(targetCond[type] || [])];
-    const isAdding = !arr.includes(val);
-    if (!isAdding) {
-      arr = arr.filter(item => item !== val);
-    } else {
-      arr.push(val);
-    }
-    
-    targetCond[type] = arr;
-
-    // 若在「未訂購」模式下手動加入了一位「沒有設定該常規品項」的店家，自動取消 onlyRegularBuyers，避免店家被靜默排除
-    if (isAdding && type === 'customers' && targetCond.status === 'UNORDERED' && targetCond.onlyRegularBuyers && findRegularBuyerIdsForProducts) {
-      const regularSet = new Set(findRegularBuyerIdsForProducts(targetCond.products || []));
-      if (!regularSet.has(val)) {
-        targetCond.onlyRegularBuyers = false;
-      }
-    }
-
-    newConds[cIdx] = targetCond;
-
-    setRule({...rule, conditions: newConds});
-  };
-
-  const togglePriorityCustomer = (custId: string) => {
-    const curr: string[] = [...(rule.priorityCustomerIds || [])];
-    const next = curr.includes(custId) ? curr.filter(id => id !== custId) : [...curr, custId];
-    setRule({ ...rule, priorityCustomerIds: next });
-  };
-
-  const toggleTargetStaff = (staffId: string) => {
-    const curr: string[] = [...(rule.targetStaffIds || [])];
-    const next = curr.includes(staffId) ? curr.filter(id => id !== staffId) : [...curr, staffId];
-    setRule({ ...rule, targetStaffIds: next });
-  };
-
-  const insertTemplateVar = (token: string) => {
-    setRule({ ...rule, customMessage: (rule.customMessage || '') + token });
-  };
-
-  const daysList = [
-    { label: '日', val: '0' },
-    { label: '一', val: '1' },
-    { label: '二', val: '2' },
-    { label: '三', val: '3' },
-    { label: '四', val: '4' },
-    { label: '五', val: '5' },
-    { label: '六', val: '6' }
-  ];
-
-  const dateMode: ReminderDateMode = rule.targetDateMode || (rule.targetOrderDays && rule.targetOrderDays.length > 0 ? 'WEEKDAYS' : 'TOMORROW');
-  const outputFormat: ReminderOutputFormat = rule.outputFormat || 'SUMMARY_NAMES';
-  const recipientMode: ReminderRecipientMode = rule.recipientMode || 'DEFAULT_ADMIN';
-  const boundDriversCount = (staffList as StaffOption[]).filter(s => Boolean(s.line_user_id)).length;
-  const hasUnorderedCondition = (rule.conditions || []).some((c: any) => c.status === 'UNORDERED');
-  const isPureUnordered = (rule.conditions || []).length > 0 && (rule.conditions || []).every((c: any) => c.status === 'UNORDERED');
-
-  const applyPresetMode = (mode: 'MANIFEST' | 'UNORDERED_ALERT') => {
-    setValidationError(null);
-    if (mode === 'UNORDERED_ALERT') {
-      const currentName = String(rule.name || '').trim();
-      const nextName = !currentName || currentName === '今日出車配送明細' ? '未訂購品項／漏單提醒' : currentName;
-      const existingCustomers = rule.conditions?.[0]?.customers || [];
-      const existingProducts = rule.conditions?.[0]?.products || [];
-      const regularSet = new Set(findRegularBuyerIdsForProducts ? findRegularBuyerIdsForProducts(existingProducts) : []);
-      const hasNonRegularSelected = existingCustomers.some((cid: string) => !regularSet.has(cid));
-      const defaultOnlyRegular = existingCustomers.length === 0 ? true : !hasNonRegularSelected;
-      setRule({
-        ...rule,
-        name: nextName,
-        targetDateMode: 'TOMORROW',
-        timeToNotify: rule.timeToNotify === '06:00' || !rule.timeToNotify ? '20:00' : rule.timeToNotify,
-        conditions: [{
-          customers: existingCustomers,
-          status: 'UNORDERED' as ReminderConditionStatus,
-          products: existingProducts,
-          productMatchMode: rule.conditions?.[0]?.productMatchMode || 'ANY_MISSING',
-          onlyRegularBuyers: existingCustomers.length === 0 ? (rule.conditions?.[0]?.onlyRegularBuyers ?? true) : defaultOnlyRegular
-        }],
-        outputFormat: 'SUMMARY_NAMES',
-        recipientMode: 'DEFAULT_ADMIN'
-      });
-    } else {
-      const currentName = String(rule.name || '').trim();
-      const nextName = !currentName || currentName === '未訂購品項／漏單提醒' ? '今日出車配送明細' : currentName;
-      setRule({
-        ...rule,
-        name: nextName,
-        targetDateMode: 'TODAY',
-        timeToNotify: rule.timeToNotify === '20:00' || !rule.timeToNotify ? '06:00' : rule.timeToNotify,
-        conditions: [{
-          customers: rule.conditions?.[0]?.customers || [],
-          status: 'ACTIVE_ORDERS' as ReminderConditionStatus,
-          products: rule.conditions?.[0]?.products || []
-        }],
-        outputFormat: 'DELIVERY_MANIFEST',
-        recipientMode: 'ASSIGNED_DRIVER'
-      });
-    }
-  };
-
-  const handleAttemptSave = () => {
-    if (!String(rule.name || '').trim()) {
-      setValidationError('請輸入規則名稱');
-      return;
-    }
-    if (!rule.schedule || rule.schedule.length === 0) {
-      setValidationError('請至少選擇一個執行週期（星期幾要執行檢查）');
-      return;
-    }
-    if (!rule.timeToNotify) {
-      setValidationError('請設定提醒時間');
-      return;
-    }
-    if (dateMode === 'WEEKDAYS' && (!rule.targetOrderDays || rule.targetOrderDays.length === 0)) {
-      setValidationError('已選擇「指定未來星期」，請至少勾選一天目標配送星期');
-      return;
-    }
-    if (recipientMode === 'SPECIFIC_STAFF' && (!rule.targetStaffIds || rule.targetStaffIds.length === 0)) {
-      setValidationError('已選擇「指定特定員工接收」，請至少勾選一位已綁定 LINE 的同仁');
-      return;
-    }
-    for (const cond of (rule.conditions || [])) {
-      if (cond.status === 'UNORDERED' && cond.onlyRegularBuyers && (cond.customers || []).length > 0 && findRegularBuyerIdsForProducts) {
-        const regularSet = new Set(findRegularBuyerIdsForProducts(cond.products || []));
-        const eligibleCount = (cond.customers || []).filter((cid: string) => regularSet.has(cid)).length;
-        if (eligibleCount === 0) {
-          const pickedNames = (cond.customers || [])
-            .map((cid: string) => customers.find((c: any) => c.id === cid)?.name || cid)
-            .slice(0, 3)
-            .join('、');
-          setValidationError(`設定衝突：你指定的「${pickedNames}」在客戶資料「預設常規品項」中皆未包含所選品項，勾選「僅檢查常訂品項店家」會導致規則永遠不發送。請先取消勾選該過濾或改為不選對象。`);
-          return;
-        }
-      }
-    }
-    setValidationError(null);
-    onSave();
-  };
-
-  return (
-    <div className="space-y-4 animate-in fade-in slide-in-from-bottom-2 duration-200">
-      {/* 快速選擇規則類型 */}
-      <div className="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-sm space-y-2">
-        <label className="block text-xs font-bold text-slate-500 uppercase tracking-widest">
-          快速選擇規則類型（自動帶入建議設定）
-        </label>
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={() => applyPresetMode('MANIFEST')}
-            className={`p-3 rounded-xl border text-left transition-all ${!isPureUnordered ? 'bg-amber-50 border-amber-400 ring-1 ring-amber-400' : 'bg-slate-50 border-slate-200 hover:bg-slate-100'}`}
-          >
-            <div className="text-sm font-bold text-slate-800">🚚 出車配送明細表</div>
-            <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">彙整有單店家與備貨量，依司機拆發</div>
-          </button>
-          <button
-            type="button"
-            onClick={() => applyPresetMode('UNORDERED_ALERT')}
-            className={`p-3 rounded-xl border text-left transition-all ${isPureUnordered ? 'bg-rose-50 border-rose-400 ring-1 ring-rose-400' : 'bg-slate-50 border-slate-200 hover:bg-slate-100'}`}
-          >
-            <div className="text-sm font-bold text-slate-800">⚠️ 未訂購品項／漏單提醒</div>
-            <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">偵測常購店家缺單未訂，通知管理員</div>
-          </button>
-        </div>
-      </div>
-
-      {/* 區塊 1: 基本資訊與排程時間 */}
-      <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-4">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex-1">
-            <label className="block text-xs font-bold text-slate-500 uppercase tracking-widest mb-1.5">規則名稱</label>
-            <input 
-              type="text" 
-              value={rule.name || ''} 
-              onChange={e => setRule({...rule, name: e.target.value})} 
-              placeholder="例如：早班今日出車明細 / 易漏店家確認"
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-sm"
-            />
-          </div>
-          <div className="pt-5">
-            <button
-              type="button"
-              onClick={() => setRule({ ...rule, isActive: rule.isActive === false ? true : false })}
-              className={`px-3 py-2 rounded-xl text-xs font-bold border transition-colors ${rule.isActive !== false ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-slate-100 text-slate-500 border-slate-200'}`}
-            >
-              {rule.isActive !== false ? '● 已啟用' : '○ 已停用'}
-            </button>
-          </div>
-        </div>
-        
-        <div className="space-y-3">
-          <div>
-            <label className="block text-xs font-bold text-slate-500 mb-1.5">① 執行週期 (星期幾要跑檢查)</label>
-            <div className="flex flex-wrap gap-2">
-              {daysList.map(d => {
-                const isActive = rule.schedule?.includes(d.val);
-                return (
-                  <button
-                    key={d.val}
-                    type="button"
-                    onClick={() => toggleDay(d.val)}
-                    className={`w-10 h-10 rounded-full font-bold text-sm transition-colors ${isActive ? 'bg-amber-500 text-white shadow-sm' : 'bg-slate-100 text-slate-400 hover:bg-slate-200'}`}
-                  >
-                    {d.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-slate-500 mb-1.5">檢查哪一天的訂單</label>
-            <div className="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-xl">
-              <button
-                type="button"
-                onClick={() => setRule({ ...rule, targetDateMode: 'TODAY' })}
-                className={`py-2 px-2 rounded-lg text-xs font-bold transition-all ${dateMode === 'TODAY' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
-              >
-                今日配送 (當日)
-              </button>
-              <button
-                type="button"
-                onClick={() => setRule({ ...rule, targetDateMode: 'TOMORROW' })}
-                className={`py-2 px-2 rounded-lg text-xs font-bold transition-all ${dateMode === 'TOMORROW' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
-              >
-                明日配送 (隔天)
-              </button>
-              <button
-                type="button"
-                onClick={() => setRule({ ...rule, targetDateMode: 'WEEKDAYS' })}
-                className={`py-2 px-2 rounded-lg text-xs font-bold transition-all ${dateMode === 'WEEKDAYS' ? 'bg-white text-amber-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
-              >
-                指定未來星期
-              </button>
-            </div>
-
-            {dateMode === 'WEEKDAYS' && (
-              <div className="mt-2 p-2.5 bg-slate-50 rounded-xl border border-slate-200/70">
-                <div className="text-[11px] text-slate-400 mb-2 leading-snug">
-                  尋找未來 7 天內（不含今天）符合下列星期的配送單：
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {daysList.map(d => {
-                    const isActive = rule.targetOrderDays?.includes(d.val);
-                    return (
-                      <button
-                        key={'target_'+d.val}
-                        type="button"
-                        onClick={() => toggleTargetDay(d.val)}
-                        className={`w-9 h-9 rounded-full font-bold text-xs transition-colors ${isActive ? 'bg-indigo-500 text-white shadow-sm' : 'bg-white text-slate-400 border border-slate-200 hover:bg-slate-100'}`}
-                      >
-                        {d.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-slate-500 mb-1.5">提醒時間</label>
-            <input 
-              type="time" 
-              value={rule.timeToNotify || ''} 
-              onChange={e => {
-                let val = e.target.value;
-                if (val && val.includes(':')) {
-                   const [h, m] = val.split(':');
-                   val = `${h.padStart(2, '0')}:${m.padStart(2, '0')}`;
-                }
-                setRule({ ...rule, timeToNotify: val });
-              }} 
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl" 
-            />
-            <p className="text-[11px] text-slate-400 mt-1">
-              建議設定整點（如 06:00、20:00）；系統每小時觸發時會於該小時區間內推播一次，並自動避免重複洗版。
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* 區塊 2: 邏輯條件組件 */}
-      <div className="space-y-3">
-        <label className="block text-sm font-bold text-slate-800 pl-1">② 訂單觸發條件 (條件組件)</label>
-        {rule.conditions.map((cond: any, cIdx: number) => (
-          <div key={cIdx} className="bg-slate-100 rounded-2xl p-4 border border-slate-200 relative flex flex-col gap-4">
-            {cIdx > 0 && (
-              <div className={`absolute -top-3 left-1/2 -translate-x-1/2 text-white text-[10px] font-bold px-3 py-0.5 rounded-full z-10 shadow-sm ${cond.operator === 'AND' ? 'bg-indigo-600' : 'bg-slate-800'}`}>
-                {cond.operator === 'AND' ? 'AND (且)' : 'OR (或)'}
-              </div>
-            )}
-            
-            <div className="space-y-4 mt-1">
-              {/* WHO */}
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-500 uppercase tracking-widest">對象 (不選代表全部客戶)</span>
-                </div>
-                <div className="flex flex-wrap gap-2 items-center">
-                  {(cond.customers || []).map((cId: string) => {
-                    const cName = customers.find((c:any) => c.id === cId)?.name || cId;
-                    return (
-                      <span key={cId} className="bg-white border border-slate-200 text-slate-700 text-sm px-3 py-1 rounded-full flex items-center gap-1 shadow-sm font-medium">
-                        {cName}
-                        <button 
-                          type="button" 
-                          onClick={(e) => { e.preventDefault(); toggleItem(cIdx, 'customers', cId); }} 
-                          className="text-slate-400 hover:text-rose-500 rounded-full ml-1"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </span>
-                    )
-                  })}
-                  <button 
-                    type="button"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      setActivePicker(activePicker?.index === cIdx && activePicker.type === 'customers' ? null : {index: cIdx, type: 'customers'});
-                      setSearchTerm('');
-                    }} className="text-emerald-600 bg-emerald-50 hover:bg-emerald-100 px-3 py-1 rounded-full text-sm font-bold flex items-center shadow-sm transition-colors border border-emerald-200/50">
-                    ＋ 挑選店家
-                  </button>
-                  {cond.status === 'UNORDERED' && (cond.products || []).length > 0 && findRegularBuyerIdsForProducts && (() => {
-                    const regularIds: string[] = findRegularBuyerIdsForProducts(cond.products || []);
-                    if (regularIds.length === 0) return null;
-                    return (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.preventDefault();
-                          const merged = Array.from(new Set([...(cond.customers || []), ...regularIds]));
-                          const newConds = [...rule.conditions];
-                          newConds[cIdx] = { ...newConds[cIdx], customers: merged };
-                          setRule({ ...rule, conditions: newConds });
-                        }}
-                        className="text-indigo-700 bg-indigo-50 hover:bg-indigo-100 px-3 py-1 rounded-full text-xs font-bold flex items-center gap-1 shadow-sm transition-colors border border-indigo-200"
-                      >
-                        ✨ 帶入常訂此品項店家 ({regularIds.length} 家)
-                      </button>
-                    );
-                  })()}
-                </div>
-                {cond.status === 'UNORDERED' && (() => {
-                  const selectedIds: string[] = cond.customers || [];
-                  const regularSet = new Set(findRegularBuyerIdsForProducts ? findRegularBuyerIdsForProducts(cond.products || []) : []);
-                  const excludedSelectedCusts = (cond.onlyRegularBuyers && selectedIds.length > 0 && findRegularBuyerIdsForProducts)
-                    ? selectedIds
-                        .filter(cid => !regularSet.has(cid))
-                        .map(cid => customers.find((c: any) => c.id === cid))
-                        .filter(Boolean)
-                    : [];
-                  const inactiveSelectedCusts = selectedIds
-                    .map(cid => customers.find((c: any) => c.id === cid))
-                    .filter((c: any) => c && (c.isPaused || c.isArchived));
-
-                  return (
-                    <div className="space-y-1.5 mt-1">
-                      <label className="flex items-start gap-2 text-xs font-semibold text-slate-700 bg-white/80 px-3 py-2 rounded-xl border border-slate-200 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(cond.onlyRegularBuyers)}
-                          onChange={(e) => {
-                            const newConds = [...rule.conditions];
-                            newConds[cIdx] = { ...newConds[cIdx], onlyRegularBuyers: e.target.checked };
-                            setRule({ ...rule, conditions: newConds });
-                          }}
-                          className="rounded text-indigo-600 focus:ring-indigo-500 mt-0.5"
-                        />
-                        <span className="leading-snug">
-                          僅檢查「預設常規品項」有設定上述商品的店家（自動排除平時不訂該品項的客戶）
-                        </span>
-                      </label>
-
-                      {excludedSelectedCusts.length > 0 && (
-                        <div className="text-xs text-rose-800 bg-rose-50 border border-rose-300 rounded-xl px-3 py-2.5 space-y-2">
-                          <div className="flex items-start gap-1.5">
-                            <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                            <span className="leading-snug">
-                              <strong>設定衝突：</strong>你指定的「{excludedSelectedCusts.map((c: any) => c.name).join('、')}」客戶資料中<strong>並未將{(cond.products || []).length > 0 ? `「${cond.products.join('、')}」` : '品項'}設為預設常規品項</strong>，若維持勾選，系統會將該店家排除（不會發出提醒）！
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const newConds = [...rule.conditions];
-                              newConds[cIdx] = { ...newConds[cIdx], onlyRegularBuyers: false };
-                              setRule({ ...rule, conditions: newConds });
-                              setValidationError(null);
-                            }}
-                            className="w-full py-1.5 px-3 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold text-xs transition-colors"
-                          >
-                            一鍵關閉「僅檢查常訂品項店家」過濾
-                          </button>
-                        </div>
-                      )}
-
-                      {inactiveSelectedCusts.length > 0 && (
-                        <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 flex items-start gap-1.5">
-                          <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-                          <span>注意：所選店家「{inactiveSelectedCusts.map((c: any) => c.name).join('、')}」目前設為暫停供貨或已封存，排程檢查時會自動略過。</span>
-                        </div>
-                      )}
-
-                      {selectedIds.length === 0 && !cond.onlyRegularBuyers && (
-                        <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 flex items-start gap-1.5">
-                          <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-                          <span>未挑選店家且未勾選「僅檢查常訂品項店家」時，系統會掃描全廠所有未公休客戶。</span>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-                {activePicker?.index === cIdx && activePicker.type === 'customers' && (
-                  <div className="bg-white rounded-xl p-3 border border-slate-200 shadow-sm mt-1 flex flex-col gap-3">
-                    <input 
-                      type="text" 
-                      placeholder="🔍 搜尋店家..." 
-                      value={searchTerm} 
-                      onChange={(e) => setSearchTerm(e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm outline-none focus:ring-1 focus:ring-emerald-500 focus:border-emerald-500 transition-shadow"
-                    />
-                    <div className="grid grid-cols-2 gap-2 max-h-48 overflow-y-auto">
-                      {customers.filter((c: any) => String(c?.name || '').toLowerCase().includes(searchTerm.toLowerCase())).map((c: any) => {
-                        const selected = (cond.customers || []).includes(c.id);
-                        return (
-                          <button 
-                            key={c.id} 
-                            type="button" 
-                            onClick={(e) => { e.preventDefault(); toggleItem(cIdx, 'customers', c.id); }} 
-                            className={`text-left px-3 py-2 rounded-lg text-sm transition-all border ${selected ? 'border-amber-500 bg-amber-50 text-amber-700 font-bold ring-1 ring-amber-500' : 'border-slate-100 bg-slate-50 text-slate-600 hover:border-slate-300 font-medium'}`}
-                          >
-                            {c.name}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* ACTION / STATUS */}
-              <div className="flex flex-col gap-2">
-                <span className="text-xs font-bold text-slate-500 uppercase tracking-widest">發生狀況</span>
-                <select 
-                  className="bg-white border border-slate-200 rounded-xl text-sm p-2.5 font-medium shadow-sm w-full outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500"
-                  value={cond.status}
-                  onChange={(e) => {
-                    const nextStatus = e.target.value as ReminderConditionStatus;
-                    const newConds = [...rule.conditions];
-                    const updatedCond = { ...newConds[cIdx], status: nextStatus };
-                    if (nextStatus === 'UNORDERED') {
-                      if (!updatedCond.productMatchMode) updatedCond.productMatchMode = 'ANY_MISSING';
-                      if (updatedCond.onlyRegularBuyers === undefined) {
-                        const existingCusts = updatedCond.customers || [];
-                        if (existingCusts.length === 0) {
-                          updatedCond.onlyRegularBuyers = true;
-                        } else if (findRegularBuyerIdsForProducts) {
-                          const regularSet = new Set(findRegularBuyerIdsForProducts(updatedCond.products || []));
-                          updatedCond.onlyRegularBuyers = existingCusts.every((cid: string) => regularSet.has(cid));
-                        } else {
-                          updatedCond.onlyRegularBuyers = false;
-                        }
-                      }
-                    }
-                    newConds[cIdx] = updatedCond;
-                    const allUnordered = newConds.every((c: any) => c.status === 'UNORDERED');
-                    setRule({
-                      ...rule,
-                      conditions: newConds,
-                      ...(allUnordered
-                        ? {
-                            outputFormat: rule.outputFormat === 'DELIVERY_MANIFEST' ? 'SUMMARY_NAMES' : rule.outputFormat,
-                            recipientMode: rule.recipientMode === 'ASSIGNED_DRIVER' ? 'DEFAULT_ADMIN' : rule.recipientMode
-                          }
-                        : {})
-                    });
-                  }}
-                >
-                  <optgroup label="🚚 正向出貨 / 備貨與派工檢查">
-                    <option value="ACTIVE_ORDERS">有有效訂單（排除已取消，含全部配送狀態）</option>
-                    <option value="READY_OR_PENDING">尚待出貨／未結案（排除已取消與已送達）</option>
-                    <option value="UNASSIGNED">有訂單但尚未指派司機（防漏派提醒）</option>
-                    <option value="HAS_PRODUCT">訂單內含下列指定品項（易漏加購品）</option>
-                  </optgroup>
-                  <optgroup label="⚠️ 異常 / 漏單警戒">
-                    <option value="UNORDERED">未訂購（非公休日沒有訂購指定品項／無有效訂單）</option>
-                    <option value="PENDING">狀態為待處理（訂單尚未處理）</option>
-                  </optgroup>
-                </select>
-              </div>
-
-              {/* PRODUCTS */}
-              <div className="flex flex-col gap-2">
-                <span className="text-xs font-bold text-slate-500 uppercase tracking-widest">品項範圍 (不選代表全部品項)</span>
-                <div className="flex flex-wrap gap-2 items-center">
-                  {(cond.products || []).map((pId: string) => {
-                    return (
-                      <span key={pId} className="bg-white border border-slate-200 text-slate-700 text-sm px-3 py-1 rounded-full flex items-center gap-1 shadow-sm font-medium">
-                        {pId}
-                        <button 
-                          type="button" 
-                          onClick={(e) => { e.preventDefault(); toggleItem(cIdx, 'products', pId); }} 
-                          className="text-slate-400 hover:text-rose-500 rounded-full ml-1"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </span>
-                    )
-                  })}
-                  <button 
-                    type="button"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      setActivePicker(activePicker?.index === cIdx && activePicker.type === 'products' ? null : {index: cIdx, type: 'products'});
-                      setSearchTerm('');
-                    }} className="text-blue-600 bg-blue-50 hover:bg-blue-100 px-3 py-1 rounded-full text-sm font-bold flex items-center shadow-sm transition-colors border border-blue-200/50">
-                    ＋ 挑選品項
-                  </button>
-                </div>
-                {cond.status === 'UNORDERED' && (cond.products || []).length > 1 && (
-                  <div className="bg-white/80 rounded-xl p-2 border border-slate-200 space-y-1.5">
-                    <div className="text-[11px] font-bold text-slate-500">多品項未訂判定方式：</div>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const newConds = [...rule.conditions];
-                          newConds[cIdx] = { ...newConds[cIdx], productMatchMode: 'ANY_MISSING' };
-                          setRule({ ...rule, conditions: newConds });
-                        }}
-                        className={`py-1.5 px-2 rounded-lg text-xs font-bold border transition-all ${(cond.productMatchMode || 'ANY_MISSING') === 'ANY_MISSING' ? 'bg-rose-50 border-rose-400 text-rose-700' : 'bg-slate-50 border-slate-200 text-slate-600'}`}
-                      >
-                        缺任一品項就提醒
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const newConds = [...rule.conditions];
-                          newConds[cIdx] = { ...newConds[cIdx], productMatchMode: 'ALL_MISSING' };
-                          setRule({ ...rule, conditions: newConds });
-                        }}
-                        className={`py-1.5 px-2 rounded-lg text-xs font-bold border transition-all ${cond.productMatchMode === 'ALL_MISSING' ? 'bg-rose-50 border-rose-400 text-rose-700' : 'bg-slate-50 border-slate-200 text-slate-600'}`}
-                      >
-                        全都沒訂才提醒
-                      </button>
-                    </div>
-                  </div>
-                )}
-                {activePicker?.index === cIdx && activePicker.type === 'products' && (
-                  <div className="bg-white rounded-xl p-3 border border-slate-200 shadow-sm mt-1 flex flex-col gap-3">
-                    <input 
-                      type="text" 
-                      placeholder="🔍 搜尋品項..." 
-                      value={searchTerm} 
-                      onChange={(e) => setSearchTerm(e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm outline-none focus:ring-1 focus:ring-blue-500 focus:border-blue-500 transition-shadow"
-                    />
-                    <div className="grid grid-cols-2 gap-2 max-h-48 overflow-y-auto p-1">
-                      {products.filter((p: any) => String(p?.name || '').toLowerCase().includes(searchTerm.toLowerCase())).map((p: any) => {
-                        const selected = (cond.products || []).includes(p.name);
-                        return (
-                          <button 
-                            key={p.name} 
-                            type="button" 
-                            onClick={(e) => { e.preventDefault(); toggleItem(cIdx, 'products', p.name); }} 
-                            className={`text-left px-3 py-2 rounded-lg text-sm transition-all border ${selected ? 'border-blue-500 bg-blue-50 text-blue-700 font-bold ring-1 ring-blue-500' : 'border-slate-100 bg-slate-50 text-slate-600 hover:border-slate-300 font-medium'}`}
-                          >
-                            {p.name}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-            
-            {rule.conditions.length > 1 && (
-              <button 
-                type="button"
-                onClick={() => {
-                  const newConds = rule.conditions.filter((_: any, i: number) => i !== cIdx);
-                  setRule({...rule, conditions: newConds});
-                  setActivePicker(null);
-                }}
-                className="absolute top-2 right-2 p-1.5 text-rose-400 hover:bg-rose-50 rounded-lg transition-colors"
-               >
-                <Trash2 className="w-4 h-4"/>
-              </button>
-            )}
-          </div>
-        ))}
-
-        <div className="flex gap-2">
-          <button 
-            type="button"
-            onClick={(e) => { e.preventDefault(); addConditionGroup('OR'); }}
-            className="flex-1 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-xl text-sm font-bold flex justify-center items-center gap-2 transition-colors border border-dashed border-slate-300"
-          >
-            <Plus className="w-4 h-4" />
-            新增條件 (OR / 或)
-          </button>
-          <button 
-            type="button"
-            onClick={(e) => { e.preventDefault(); addConditionGroup('AND'); }}
-            className="flex-1 py-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl text-sm font-bold flex justify-center items-center gap-2 transition-colors border border-dashed border-indigo-200"
-          >
-            <Plus className="w-4 h-4" />
-            新增條件 (AND / 且)
-          </button>
-        </div>
-      </div>
-
-      {/* 區塊 3: LINE 訊息格式與易漏置頂強調 */}
-      <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-4">
-        <div>
-          <label className="block text-xs font-bold text-slate-500 uppercase tracking-widest mb-2 flex items-center gap-1.5">
-            <ListChecks className="w-4 h-4 text-amber-500" />
-            ③ LINE 訊息排版格式
-          </label>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => setRule({ ...rule, outputFormat: 'DELIVERY_MANIFEST' })}
-              className={`p-3 rounded-xl border text-left transition-all ${outputFormat === 'DELIVERY_MANIFEST' ? 'bg-amber-50 border-amber-400 ring-1 ring-amber-400' : 'bg-slate-50 border-slate-200 hover:bg-slate-100'}`}
-            >
-              <div className="text-sm font-bold text-slate-800">完整配送明細表</div>
-              <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">聚合店名＋品項×數量＋時間備註</div>
-            </button>
-            <button
-              type="button"
-              onClick={() => setRule({ ...rule, outputFormat: 'SUMMARY_NAMES' })}
-              className={`p-3 rounded-xl border text-left transition-all ${outputFormat === 'SUMMARY_NAMES' ? 'bg-indigo-50 border-indigo-400 ring-1 ring-indigo-400' : 'bg-slate-50 border-slate-200 hover:bg-slate-100'}`}
-            >
-              <div className="text-sm font-bold text-slate-800">精簡名單模式</div>
-              <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">僅列出符合條件的店家名稱</div>
-            </button>
-          </div>
-
-          {outputFormat === 'DELIVERY_MANIFEST' && (
-            <label className="flex items-center gap-2 mt-3 text-xs font-semibold text-slate-700 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200/70 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={rule.includeItemTotals !== false}
-                onChange={e => setRule({ ...rule, includeItemTotals: e.target.checked })}
-                className="rounded text-amber-500 focus:ring-amber-500"
-              />
-              <span>在訊息底部自動附加「📦 總備貨量小計」（方便搬貨上車核對）</span>
-            </label>
-          )}
-        </div>
-
-        {/* 易漏店家置頂強調 */}
-        <div className="pt-2 border-t border-slate-100">
-          <div className="flex items-center justify-between mb-1.5">
-            <label className="text-xs font-bold text-rose-600 flex items-center gap-1">
-              <Star className="w-3.5 h-3.5 fill-rose-500 text-rose-500" />
-              易漏重點店家（輸出時強制置頂 + 🚨標記）
-            </label>
-          </div>
-          <div className="flex flex-wrap gap-1.5 items-center">
-            {(rule.priorityCustomerIds || []).map((cId: string) => {
-              const cName = customers.find((c: any) => c.id === cId)?.name || cId;
-              return (
-                <span key={'pri_'+cId} className="bg-rose-50 border border-rose-200 text-rose-700 text-xs px-2.5 py-1 rounded-full flex items-center gap-1 font-bold">
-                  🚨 {cName}
-                  <button
-                    type="button"
-                    onClick={() => togglePriorityCustomer(cId)}
-                    className="text-rose-400 hover:text-rose-600 ml-0.5"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </span>
-              );
-            })}
-            <button
-              type="button"
-              onClick={() => {
-                setActivePicker(activePicker?.type === 'priority' ? null : { index: -1, type: 'priority' });
-                setSearchTerm('');
-              }}
-              className="text-rose-600 bg-rose-50 hover:bg-rose-100 px-3 py-1 rounded-full text-xs font-bold border border-rose-200/70 transition-colors"
-            >
-              ＋ 標記易漏店家
-            </button>
-          </div>
-
-          {activePicker?.type === 'priority' && (
-            <div className="bg-slate-50 rounded-xl p-3 border border-rose-200 mt-2 flex flex-col gap-2.5">
-              <input
-                type="text"
-                placeholder="🔍 搜尋容易忘記配送的店家..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm outline-none focus:ring-1 focus:ring-rose-400"
-              />
-              <div className="grid grid-cols-2 gap-2 max-h-44 overflow-y-auto">
-                {customers.filter((c: any) => String(c?.name || '').toLowerCase().includes(searchTerm.toLowerCase())).map((c: any) => {
-                  const selected = (rule.priorityCustomerIds || []).includes(c.id);
-                  return (
-                    <button
-                      key={'p_opt_'+c.id}
-                      type="button"
-                      onClick={() => togglePriorityCustomer(c.id)}
-                      className={`text-left px-3 py-2 rounded-lg text-xs transition-all border ${selected ? 'border-rose-500 bg-rose-50 text-rose-700 font-bold' : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 font-medium'}`}
-                    >
-                      {selected ? '🚨 ' : ''}{c.name}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* 區塊 4: 發送對象分流 */}
-      <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-3">
-        <label className="block text-xs font-bold text-slate-500 uppercase tracking-widest flex items-center gap-1.5">
-          <Truck className="w-4 h-4 text-emerald-600" />
-          ④ LINE 推播對象分流
-        </label>
-
-        {hasUnorderedCondition && recipientMode === 'ASSIGNED_DRIVER' && (
-          <div className="bg-amber-50 border border-amber-300 rounded-xl p-3 text-xs text-amber-900 space-y-2">
-            <div className="flex items-start gap-2">
-              <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <div className="leading-snug">
-                <strong>注意：</strong>「未訂購」客戶當天沒有訂單可對應指派司機，選擇依司機拆發將無法拆單給司機，建議改為預設管理員接收。
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setRule({ ...rule, recipientMode: 'DEFAULT_ADMIN' })}
-              className="w-full py-1.5 px-3 bg-amber-500 hover:bg-amber-600 text-white rounded-lg font-bold text-xs transition-colors"
-            >
-              一鍵改為「預設管理員」接收
-            </button>
-          </div>
-        )}
-
-        <div className="space-y-2">
-          <button
-            type="button"
-            onClick={() => setRule({ ...rule, recipientMode: 'ASSIGNED_DRIVER' })}
-            className={`w-full p-3 rounded-xl border text-left transition-all flex items-start justify-between gap-2 ${recipientMode === 'ASSIGNED_DRIVER' ? 'bg-emerald-50 border-emerald-500 ring-1 ring-emerald-500' : 'bg-slate-50 border-slate-200 hover:bg-slate-100'}`}
-          >
-            <div>
-              <div className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
-                依訂單「指派司機」自動拆單推播
-                <span className="text-[10px] bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded font-bold">
-                  已綁定 {boundDriversCount} 人
-                </span>
-              </div>
-              <div className="text-[11px] text-slate-500 mt-0.5">
-                每位司機只會收到自己名下負責的店家與數量，互不干擾
-              </div>
-            </div>
-          </button>
-
-          {recipientMode === 'ASSIGNED_DRIVER' && (
-            <label className="flex items-center gap-2 ml-1 text-xs font-semibold text-slate-700 bg-amber-50/70 px-3 py-2 rounded-xl border border-amber-200/70 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={rule.fallbackToAdminIfUnassigned !== false}
-                onChange={e => setRule({ ...rule, fallbackToAdminIfUnassigned: e.target.checked })}
-                className="rounded text-amber-500 focus:ring-amber-500"
-              />
-              <span>若有「尚未指派司機」或「司機尚未綁定 LINE」的單，改轉發預設管理員避免漏送</span>
-            </label>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setRule({ ...rule, recipientMode: 'DEFAULT_ADMIN' })}
-            className={`w-full p-3 rounded-xl border text-left transition-all ${recipientMode === 'DEFAULT_ADMIN' ? 'bg-indigo-50 border-indigo-500 ring-1 ring-indigo-500' : 'bg-slate-50 border-slate-200 hover:bg-slate-100'}`}
-          >
-            <div className="text-sm font-bold text-slate-800">預設通知對象 (LINE 串接設定內的 User ID)</div>
-            <div className="text-[11px] text-slate-500 mt-0.5">適合管理員自己收總表、異常未訂購或未派工警戒</div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setRule({ ...rule, recipientMode: 'SPECIFIC_STAFF' })}
-            className={`w-full p-3 rounded-xl border text-left transition-all ${recipientMode === 'SPECIFIC_STAFF' ? 'bg-amber-50 border-amber-500 ring-1 ring-amber-500' : 'bg-slate-50 border-slate-200 hover:bg-slate-100'}`}
-          >
-            <div className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
-              <Users className="w-3.5 h-3.5" />
-              指定特定員工接收（無論訂單指派給誰）
-            </div>
-            <div className="text-[11px] text-slate-500 mt-0.5">固定傳給內勤組長或特定配送人員</div>
-          </button>
-
-          {recipientMode === 'SPECIFIC_STAFF' && (
-            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
-              <div className="text-xs font-bold text-slate-600">勾選要接收此規則通知的同仁：</div>
-              {staffList.length === 0 ? (
-                <div className="text-xs text-slate-400">正在載入員工名單或尚無資料...</div>
-              ) : (
-                <div className="grid grid-cols-2 gap-2 max-h-40 overflow-y-auto">
-                  {(staffList as StaffOption[]).map(s => {
-                    const isSelected = (rule.targetStaffIds || []).includes(s.userId);
-                    const hasLine = Boolean(s.line_user_id);
-                    return (
-                      <button
-                        key={s.userId}
-                        type="button"
-                        disabled={!hasLine}
-                        onClick={() => toggleTargetStaff(s.userId)}
-                        className={`text-left px-2.5 py-2 rounded-lg text-xs border transition-all ${
-                          !hasLine
-                            ? 'bg-slate-100 text-slate-400 border-slate-200 opacity-60 cursor-not-allowed'
-                            : isSelected
-                            ? 'bg-amber-50 border-amber-500 text-amber-800 font-bold ring-1 ring-amber-500'
-                            : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
-                        }`}
-                      >
-                        <div className="truncate">{s.name}</div>
-                        <div className="text-[10px] mt-0.5">{hasLine ? '✅ 已綁定 LINE' : '未綁定 LINE'}</div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* 自訂補充內容 */}
-      <div className="space-y-2 mt-4">
-        <div className="flex justify-between items-center flex-wrap gap-1">
-          <label className="block text-xs font-bold text-slate-500 uppercase tracking-widest">
-            自訂附註結尾 (選填)
-          </label>
-          <div className="flex gap-1 flex-wrap">
-            {['{日期}', '{總店數}', '{總單數}', '{品項}'].map(v => (
-              <button
-                key={v}
-                type="button"
-                onClick={() => insertTemplateVar(v)}
-                className="text-[11px] text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2 py-0.5 rounded-md font-bold"
-              >
-                +{v}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="relative">
-          <textarea
-            value={rule.customMessage || ''}
-            onChange={e => setRule({...rule, customMessage: e.target.value})}
-            placeholder="例如：請優先確認🚨重點店家是否有上車！如有臨時異動請回報內勤。"
-            className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm outline-none focus:ring-1 focus:ring-emerald-500 pr-10"
-            rows={2}
-          />
-          <button
-            type="button"
-            onClick={() => setShowEmojiPicker(!showEmojiPicker)}
-            className="absolute right-2 top-2 p-1.5 text-slate-400 hover:text-slate-600 hover:bg-slate-200 rounded-lg transition-colors"
-          >
-            <Smile className="w-5 h-5" />
-          </button>
-          
-          {showEmojiPicker && (
-            <div className="absolute right-0 bottom-full mb-2 z-50 shadow-2xl rounded-lg" ref={emojiPickerRef}>
-              <EmojiPicker onEmojiClick={onEmojiClick} width={300} height={400} />
-            </div>
-          )}
-        </div>
-      </div>
-
-      <div className="bg-blue-50/50 p-4 rounded-2xl border border-blue-100/50 mt-4">
-        <h4 className="text-xs font-bold text-blue-800 flex items-center gap-2 mb-2">
-          <MessageCircle className="w-4 h-4" />
-          LINE 推播格式即時預覽
-        </h4>
-        <p className="text-xs text-blue-950/90 leading-relaxed whitespace-pre-line font-medium bg-white/70 p-3 rounded-xl border border-blue-100">
-          {previewText}
-        </p>
-      </div>
-
-      {validationError && (
-        <div className="bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold px-3.5 py-2.5 rounded-xl flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{validationError}</span>
-        </div>
-      )}
-
-      <div className="flex gap-3 pt-4 border-t border-slate-100 mt-6 pb-6">
-        <button type="button" onClick={onCancel} className="flex-1 py-3 bg-slate-100 text-slate-600 rounded-xl font-bold hover:bg-slate-200 transition-colors">
-          取消
-        </button>
-        <button type="button" onClick={handleAttemptSave} className="flex-1 py-3 bg-amber-500 text-white rounded-xl font-bold shadow-md shadow-amber-500/20 hover:bg-amber-600 transition-colors flex justify-center items-center gap-2">
-          <Save className="w-4 h-4" />
-          儲存規則
-        </button>
-      </div>
-    </div>
-  );
-};

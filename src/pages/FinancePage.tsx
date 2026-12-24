@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { 
   Wallet, DollarSign, CheckCircle2, ListChecks, 
   MoreVertical, X, Copy, MapPin, Search, SearchX, XCircle, ChevronDown,
-  TrendingUp, BarChart3, AlertCircle, Clock
+  TrendingUp, AlertCircle, Clock
 } from 'lucide-react';
 import { getLastMonthEndDate } from '../utils';
 
@@ -283,7 +283,7 @@ export const FinancePage: React.FC<FinancePageProps> = ({
 
                  <motion.div variants={containerVariants} initial="hidden" animate="show">
                    {filteredData.length > 0 ? (
-                     filteredData.map((item, idx) => (
+                     filteredData.map((item) => (
                        <motion.div variants={itemVariants} key={item.name} className="bg-white rounded-[24px] p-5 shadow-sm border border-slate-200 mb-3 relative overflow-hidden">
                          <div className="flex justify-between items-start mb-4 relative z-10">
                            <div className="flex items-center gap-3">

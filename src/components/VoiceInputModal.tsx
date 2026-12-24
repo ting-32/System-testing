@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { showToast } from '../utils/toast';
 import { AnimatePresence, motion } from 'framer-motion';
 import { X, Mic, StopCircle, MicOff, Info } from 'lucide-react';
 
@@ -31,7 +32,7 @@ export const VoiceInputModal: React.FC<{
     // @ts-ignore
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      alert('您的瀏覽器不支援語音輸入功能。');
+      showToast('您的瀏覽器不支援語音輸入功能。', 'warning');
       onClose();
       return;
     }

@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import liff from '@line/liff';
-import { GAS_URL } from '../constants';
+import { getAuthToken, getResolvedGasUrl } from '../utils/authStorage';
 
 export interface LiffAuthResult {
   success: boolean;
@@ -45,9 +45,9 @@ export function useLiffSession({
   const initAttemptedRef = useRef(false);
 
   const resolvedApi =
-    (apiEndpoint && apiEndpoint !== 'https://mock-api.local'
+    apiEndpoint && apiEndpoint !== 'https://mock-api.local'
       ? apiEndpoint
-      : localStorage.getItem('nm_gas_url') || GAS_URL) || 'https://mock-api.local';
+      : getResolvedGasUrl();
 
   const exchangeLiffToken = useCallback(
     async (idToken: string | null, accessToken: string | null) => {
@@ -105,9 +105,7 @@ export function useLiffSession({
     let cancelled = false;
 
     const bootstrap = async () => {
-      const hasLocalToken = Boolean(
-        localStorage.getItem('APP_SESSION_TOKEN') || localStorage.getItem('APP_TOKEN')
-      );
+      const hasLocalToken = Boolean(getAuthToken());
 
       if (!hasLocalToken) {
         setIsInitializing(true);
@@ -182,11 +180,7 @@ export function useLiffSession({
       if (!idToken && !accessToken) {
         return { success: false, error: '找不到 LINE 驗證憑證' };
       }
-      const tokenToUse =
-        sessionToken ||
-        localStorage.getItem('APP_SESSION_TOKEN') ||
-        localStorage.getItem('APP_TOKEN') ||
-        '';
+      const tokenToUse = sessionToken || getAuthToken() || '';
       try {
         const res = await fetch(resolvedApi, {
           method: 'POST',

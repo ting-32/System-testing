@@ -73,7 +73,6 @@ export const SwipeableOrderCard: React.FC<SwipeableOrderCardProps> = ({
   const habitLabel = ORDERING_HABITS.find(h => h.value === customer?.paymentTerm)?.label;
   const DRAG_THRESHOLD = 80;
   const isSyncError = order.syncStatus === 'error' || order._syncStatus === 'error';
-  const isSyncPending = order.syncStatus === 'pending' || order._syncStatus === 'pending';
   
   const handleDragEnd = (_event: any, info: PanInfo) => { 
     if (isSelectionMode) return;

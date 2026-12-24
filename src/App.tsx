@@ -1,55 +1,19 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { 
-  Users, 
-  Package, 
-  ClipboardList, 
-  History,
-  Settings,
-  BellRing,
-  ChevronLeft,
-  ChevronDown,
+import {
   ChevronUp,
-  Search,
-  Clock,
-  X,
-  Plus,
-  Trash2,
-  Edit2, // Used for Edit Icon
   Layers,
-  CalendarDays,
   Loader2,
   WifiOff,
   CheckCircle2,
-  FileText,
-  ListChecks,
-  Printer,
   RefreshCw,
-  Save,
-  DollarSign,
-  Calculator,
   CalendarCheck,
-  Copy,
-  MapPin,
-  Banknote,
-  CheckSquare,
-  Wallet,
-  // New Import
-  Filter,
-  Check,
-  GripVertical,
   Navigation,
-  Info,
-  MoreVertical,
-  Bot,
-  Lock,
-  Unlock
 } from 'lucide-react';
-import { motion, AnimatePresence, Reorder } from 'framer-motion';
-import { Customer, Product, Order, OrderItem, CustomerPrice, Toast, ToastType, OrderStatus } from './types';
-import { COLORS, WEEKDAYS, UNITS, DELIVERY_METHODS, ORDERING_HABITS, PRODUCT_CATEGORIES, APP_VERSION } from './constants';
+import { motion, AnimatePresence } from 'framer-motion';
+import { Customer, Product, Order, OrderItem, Toast, ToastType } from './types';
+import { APP_VERSION } from './constants';
 import localforage from 'localforage';
 import { ToastNotification } from './components/ToastNotification';
-import { NavItem } from './components/NavItem';
 import { SkeletonCard } from './components/SkeletonCard';
 import { LoginScreen } from './components/LoginScreen';
 import { GlobalModals } from './components/layout/GlobalModals';
@@ -67,20 +31,20 @@ import { useUIStore } from './store/useUIStore';
 import { fetchWithRetry } from './utils/fetchUtils';
 import { escapeHtml } from './utils/sanitize';
 import { broadcastDataChange } from './services/firebaseSync';
-import { OrdersPage } from './pages/OrdersPage';
-import { CustomersPage } from './pages/CustomersPage';
-import { ProductsPage } from './pages/ProductsPage';
-import { SchedulePage } from './pages/SchedulePage';
-import { FinancePage } from './pages/FinancePage';
-import { WorkPage } from './pages/WorkPage';
 import { Header } from './components/layout/Header';
 import { BottomNav } from './components/layout/BottomNav';
-import { getTomorrowDate, getSmartDefaultDate, getLastMonthEndDate, formatTimeDisplay, formatTimeForInput, getUpcomingHolidays, isDateInOffDays } from './utils';
-import { buttonTap, buttonHover, triggerHaptic, containerVariants, itemVariants } from './components/animations';
+import { getTomorrowDate, getSmartDefaultDate, getLastMonthEndDate } from './utils';
 import { parseQuickModeConfig, clearQuickModeFromUrl } from './utils/quickMode';
 import { useLiffSession } from './hooks/useLiffSession';
 import { LiffQuickPanel } from './components/LiffQuickPanel';
 import { useSettingsStore } from './store/useSettingsStore';
+import {
+  getAuthToken,
+  setAuthToken,
+  clearAuthCredentials,
+  getResolvedGasUrl,
+  setResolvedGasUrl
+} from './utils/authStorage';
 
 // ... (Toast Types, Variants, Haptic Helper, Helper Functions remain unchanged) ...
 // --- Toast Types ---
@@ -101,26 +65,28 @@ import { useSettingsStore } from './store/useSettingsStore';
 
 // --- 主要 App 組件 ---
 const App: React.FC = () => {
-  // Version Cache Busting
+  // Version Cache Busting (no forced reload to avoid double-fetching and blank flash)
   useEffect(() => {
     const checkVersion = async () => {
-      const localVersion = localStorage.getItem('nm_app_version');
-      if (localVersion !== APP_VERSION) {
-        console.log(`Version changed from ${localVersion} to ${APP_VERSION}. Clearing cache...`);
-        
-        // 保留重要的連線設定，清空其餘狀態
-        const gasUrl = localStorage.getItem('nm_gas_url');
-        const liffId = localStorage.getItem('nm_liff_id');
-        await localforage.clear();
-        localStorage.clear();
-        
-        // 把重要的存回去
-        if (gasUrl) localStorage.setItem('nm_gas_url', gasUrl);
-        if (liffId) localStorage.setItem('nm_liff_id', liffId);
-        localStorage.setItem('nm_app_version', APP_VERSION);
-        
-        // 強制重整畫面，確保載入全新狀態
-        window.location.reload();
+      try {
+        const localVersion = localStorage.getItem('nm_app_version');
+        if (localVersion !== APP_VERSION) {
+          console.log(`Version changed from ${localVersion} to ${APP_VERSION}. Clearing cache...`);
+          const gasUrl = getResolvedGasUrl();
+          const liffId = localStorage.getItem('nm_liff_id');
+          try {
+            await localforage.clear();
+          } catch (e) {
+            console.warn('localforage.clear failed:', e);
+          }
+          localStorage.clear();
+
+          if (gasUrl && gasUrl !== 'https://mock-api.local') setResolvedGasUrl(gasUrl);
+          if (liffId) localStorage.setItem('nm_liff_id', liffId);
+          localStorage.setItem('nm_app_version', APP_VERSION);
+        }
+      } catch (e) {
+        console.warn('Version check skipped due to storage error:', e);
       }
     };
     checkVersion();
@@ -142,13 +108,16 @@ const App: React.FC = () => {
   const [toasts, setToasts] = useState<Toast[]>([]);
 
   const addToast = useCallback((message: string, type: ToastType = 'info') => {
-    const id = Date.now().toString();
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     setToasts(prev => [...prev, { id, message, type }]);
-    
-    // Auto remove after 3 seconds
+
+    const duration =
+      type === 'error' || type === 'warning' || message.length > 28 || message.includes('\n')
+        ? 5500
+        : 3200;
     setTimeout(() => {
       setToasts(prev => prev.filter(t => t.id !== id));
-    }, 3000);
+    }, duration);
   }, []);
 
   useEffect(() => {
@@ -197,8 +166,7 @@ const App: React.FC = () => {
 
   const handleLiffSessionReady = useCallback(
     ({ token, user }: { token: string; user: { userId: string; username: string; name: string; role: string } }) => {
-      localStorage.setItem('APP_TOKEN', token);
-      localStorage.setItem('APP_SESSION_TOKEN', token);
+      setAuthToken(token);
       localStorage.setItem('APP_USER_ROLE', user.role);
       localStorage.setItem('APP_USER_NAME', user.name);
       localStorage.setItem('APP_USER_ID', user.userId);
@@ -336,11 +304,8 @@ const App: React.FC = () => {
     const handleUnauthorized = (e: Event) => {
       const customMsg = (e as CustomEvent)?.detail?.message || '登入時效已逾期，請重新登入以確保資料安全。';
       
-      // 清除本地身分憑證
-      localStorage.removeItem('nm_auth_status');
-      localStorage.removeItem('APP_SESSION_TOKEN');
-      localStorage.removeItem('APP_USER_ROLE');
-      localStorage.removeItem('APP_USER_NAME');
+      // 清除本地身分憑證（同時清除 APP_TOKEN 與 APP_SESSION_TOKEN）
+      clearAuthCredentials();
       
       // 透過 React 狀態將 isAuthenticated 設為 false，並顯示提示，避免整頁 reload
       setIsAuthenticated(false);
@@ -441,11 +406,7 @@ const App: React.FC = () => {
   const availableTrips = trips;
   const setAvailableTrips = setTrips;
 
-  const [isSelectionMode, setIsSelectionMode] = useState(false);
-  const [isOrderReorderMode, setIsOrderReorderMode] = useState(false);
-  const [reorderedOrderIds, setReorderedOrderIds] = useState<Set<string>>(new Set());
-  const [selectedOrderIds, setSelectedOrderIds] = useState<Set<string>>(new Set());
-
+  const [, setIsSelectionMode] = useState(false);
   const [isAddingOrder, setIsAddingOrder] = useState(false);
   // NEW: State for editing order
   const [editingOrderId, setEditingOrderId] = useState<string | null>(null);
@@ -455,14 +416,7 @@ const App: React.FC = () => {
   const [externalEditOrderId, setExternalEditOrderId] = useState<string | null>(null);
   const [externalAddOrderData, setExternalAddOrderData] = useState<any>(null);
   
-  // Dummy states to satisfy hook dependencies for remaining tabs
-  const dummySetOrderForm = useCallback(() => {}, []);
-  const __dummyOrderForm = useMemo(() => ({ customerType: 'existing' as any, customerId: '', customerName: '', deliveryTime: '', deliveryMethod: '', trip: '', items: [], note: '', date: '' }), []);
-  const __dummySetQuickAddData = useCallback(() => {}, []);
-  const __dummySetEditingOrderId = useCallback((id: string | null) => { if (id) setExternalEditOrderId(id); setActiveTab('orders'); }, []);
   const dummySetIsAddingOrder = useCallback((isOpen: boolean) => { if (isOpen) { setExternalAction({type: 'add'}); setActiveTab('orders'); } }, []);
-  const __dummySelectedDate = useMemo(() => getSmartDefaultDate(), []);
-  const __dummySetSelectedDate = useCallback(() => {}, []);
 
   const [orderSearch, _setOrderSearch] = useState('');
   const [orderDeliveryFilter, _setOrderDeliveryFilter] = useState<string[]>([]);
@@ -474,7 +428,6 @@ const App: React.FC = () => {
   const [collapsedWorkGroups, setCollapsedWorkGroups] = useState<Set<string>>(new Set());
   const [completedWorkItems, setCompletedWorkItems] = useState<Set<string>>(new Set());
 
-  const [isSettling, setIsSettling] = useState(false);
   const [settlementTarget, setSettlementTarget] = useState<{name: string, allOrderIds: string[]} | null>(null);
   const [settlementDate, setSettlementDate] = useState<string>(getLastMonthEndDate());
 
@@ -503,16 +456,14 @@ const App: React.FC = () => {
   // ... (Rest of states remain unchanged) ...
   const [isEditingCustomer, setIsEditingCustomer] = useState<string | null>(null);
   const [isEditingProduct, setIsEditingProduct] = useState<string | null>(null);
-  const [productForm, setProductForm] = useState<Partial<Product>>({});
   
-  const [isScrollingDown, setIsScrollingDown] = useState(false);
+  const [, setIsScrollingDown] = useState(false);
   const [lastScrollY, setLastScrollY] = useState(0);
   
   const [customerForm, setCustomerForm] = useState<Partial<Customer>>({});
   const [editCustomerMode, setEditCustomerMode] = useState<'full' | 'itemsOnly' | 'holidayOnly'>('full');
   const [showAdvancedCustomerSettings, setShowAdvancedCustomerSettings] = useState(false);
   const [initialProductOrder, setInitialProductOrder] = useState<string[]>([]);
-  const [hasReorderedProducts, setHasReorderedProducts] = useState(false);
 
   const [lastOrderCandidate, setLastOrderCandidate] = useState<{date: string, items: OrderItem[], sourceLabel?: string} | null>(null);
 
@@ -565,11 +516,6 @@ const App: React.FC = () => {
     setHasChanges(false);
     return true;
   }, [hasChanges]);
-
-  const handleOrderFormChange = useCallback((_field: any, _value: any) => {
-    dummySetOrderForm();
-    setHasChanges(true);
-  }, []);
 
 
 
@@ -625,7 +571,6 @@ const App: React.FC = () => {
 
   useEffect(() => {
     setIsSelectionMode(false);
-    setSelectedOrderIds(new Set());
     if (mainRef.current) {
       mainRef.current.scrollTop = 0;
     }
@@ -645,13 +590,9 @@ const App: React.FC = () => {
   // ... (Computed values moved to useOrderCalculations) ...
   const {
     orderSummary,
-    getQuickAddPricePreview,
-    scheduleOrders,
-    scheduleMoneySummary,
     financeData,
     settlementPreview,
     groupedOrders,
-    filteredCustomers,
     workSheetData,
     calculateOrderTotalAmount
   } = useOrderCalculations({
@@ -692,14 +633,11 @@ const App: React.FC = () => {
     handleCopyStatement,
     handleShareStatementToLine,
     handleEditOrder,
-    handleCreateOrderFromCustomer,
     handleSaveOrder,
-    // removed wrapper
     applyLastOrder,
     handleSelectExistingCustomer,
     openGoogleMaps,
     handleDeleteOrder,
-    handleBatchUpdateTrip,
     handleRetrySync,
     handleDiscardLocalError
   } = useOrderActions({
@@ -765,13 +703,8 @@ const App: React.FC = () => {
   // (Handled in useDataSync)
 
   const {
-    isVoiceModalOpen,
-    setIsVoiceModalOpen,
     isProcessingVoice,
-    voiceLoadingText,
-    handleProcessVoiceOrder,
-    isAiMode,
-    setIsAiMode
+    voiceLoadingText
   } = useVoiceAssistant({ customers,
     products,
     selectedDate,
@@ -800,13 +733,12 @@ const App: React.FC = () => {
         (payload as any).originalLastUpdated = originalLastUpdated;
         (payload as any).force = true;
       }
-      const token = localStorage.getItem('APP_SESSION_TOKEN');
+      const token = getAuthToken();
       const res = await fetchWithRetry(apiEndpoint, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'updateCustomer', token: token || "", data: payload }) });
       json = await res.json();
       if (!json.success) {
         if (json.error === "UNAUTHORIZED_OR_EXPIRED") {
-             localStorage.removeItem('nm_auth_status');
-             localStorage.removeItem('APP_SESSION_TOKEN');
+             clearAuthCredentials();
              window.dispatchEvent(new Event('app-unauthorized'));
              return false;
         }
@@ -854,13 +786,12 @@ const App: React.FC = () => {
 
   const onDeleteCustomerCloud = async (customerId: string, customerBackup: Customer) => {
     if (!apiEndpoint) return;
-    const token = localStorage.getItem('APP_SESSION_TOKEN');
+    const token = getAuthToken();
     const res = await fetchWithRetry(apiEndpoint, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'deleteCustomer', token: token || "", data: { id: customerId, originalLastUpdated: customerBackup.lastUpdated } }) });
     const json = await res.json();
     if (!json.success) {
       if (json.error === "UNAUTHORIZED_OR_EXPIRED") {
-          localStorage.removeItem('nm_auth_status');
-          localStorage.removeItem('APP_SESSION_TOKEN');
+          clearAuthCredentials();
           window.dispatchEvent(new Event('app-unauthorized'));
           return;
       }
@@ -1054,7 +985,7 @@ const App: React.FC = () => {
                     if (ok) {
                       setSessionExpiredNotice(null);
                       if (quickConfig.isQuickMode && (liffSession.needsBind || liffSession.hasLiffTokens)) {
-                        const tok = localStorage.getItem('APP_SESSION_TOKEN') || localStorage.getItem('APP_TOKEN') || '';
+                        const tok = getAuthToken() || '';
                         const bindRes = await liffSession.bindCurrentLineAccount(tok);
                         if (bindRes.success) {
                           addToast('已完成 LINE 帳號綁定，下次將自動登入', 'success');
@@ -1134,13 +1065,12 @@ const App: React.FC = () => {
         (payload as any).originalLastUpdated = originalLastUpdated;
         (payload as any).force = true;
       }
-      const token = localStorage.getItem('APP_SESSION_TOKEN');
+      const token = getAuthToken();
       const res = await fetchWithRetry(apiEndpoint, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'updateProduct', token: token || "", data: payload }) });
       const json = await res.json();
       if (!json.success) {
         if (json.error === "UNAUTHORIZED_OR_EXPIRED") {
-             localStorage.removeItem('nm_auth_status');
-             localStorage.removeItem('APP_SESSION_TOKEN');
+             clearAuthCredentials();
              window.dispatchEvent(new Event('app-unauthorized'));
              return false;
         }
@@ -1179,13 +1109,12 @@ const App: React.FC = () => {
 
   const onDeleteProductCloud = async (productId: string, productBackup: Product) => {
     if (!apiEndpoint) return;
-    const token = localStorage.getItem('APP_SESSION_TOKEN');
+    const token = getAuthToken();
     const res = await fetchWithRetry(apiEndpoint, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'deleteProduct', token: token || "", data: { id: productId, originalLastUpdated: productBackup.lastUpdated } }) });
     const json = await res.json();
     if (!json.success) {
       if (json.error === "UNAUTHORIZED_OR_EXPIRED") {
-          localStorage.removeItem('nm_auth_status');
-          localStorage.removeItem('APP_SESSION_TOKEN');
+          clearAuthCredentials();
           window.dispatchEvent(new Event('app-unauthorized'));
           return;
       }
@@ -1198,12 +1127,11 @@ const App: React.FC = () => {
      if (!apiEndpoint || isSaving) return false;
      setIsSaving(true);
      try {
-       const token = localStorage.getItem('APP_SESSION_TOKEN');
+       const token = getAuthToken();
        const res = await fetchWithRetry(apiEndpoint, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'reorderProducts', token: token || "", data: orderedIds }) });
        const json = await res.json();
        if (json.error === "UNAUTHORIZED_OR_EXPIRED") {
-           localStorage.removeItem('nm_auth_status');
-           localStorage.removeItem('APP_SESSION_TOKEN');
+           clearAuthCredentials();
            window.dispatchEvent(new Event('app-unauthorized'));
            return false;
        }

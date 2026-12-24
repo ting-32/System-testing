@@ -6,6 +6,7 @@ import { TripsRepository } from '../repositories/TripsRepository';
 import { LogRepository } from '../repositories/LogRepository';
 import { OrderService } from '../services/OrderService';
 import { GAS_URL } from '../../constants';
+import { getResolvedGasUrl } from '../../utils/authStorage';
 
 export class AppContainer {
   private static instance: AppContainer;
@@ -19,9 +20,7 @@ export class AppContainer {
   public orderService: OrderService;
 
   private constructor() {
-    const saved = typeof window !== 'undefined' ? localStorage.getItem('nm_gas_url') : null;
-    const initialUrl = (saved && saved !== 'undefined' && saved !== 'null' && saved.trim() !== '') ? saved.trim() : GAS_URL;
-    this.apiClient = new GasApiClient(initialUrl);
+    this.apiClient = new GasApiClient(getResolvedGasUrl());
 
     this.authRepo = new AuthRepository(this.apiClient);
     this.orderRepo = new OrderRepository(this.apiClient);

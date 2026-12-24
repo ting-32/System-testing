@@ -3,7 +3,7 @@ import { motion } from 'framer-motion';
 import { X, ChevronDown, ChevronRight, Plus, Trash2, Info, Settings } from 'lucide-react';
 import { Customer, Product } from '../../types';
 // CHANGED: 匯入 isWalkInCustomer 與 getOrderingHabitLabel 工具函式
-import { WEEKDAYS, DELIVERY_METHODS, ORDERING_HABITS, UNITS, isWalkInCustomer, getOrderingHabitLabel } from '../../constants';
+import { WEEKDAYS, DELIVERY_METHODS, ORDERING_HABITS, UNITS, isWalkInCustomer } from '../../constants';
 import { buttonTap } from '../animations';
 import { ProductPicker } from '../ProductPicker';
 import { HolidayCalendar } from '../HolidayCalendar';

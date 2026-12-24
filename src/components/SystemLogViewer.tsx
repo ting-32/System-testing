@@ -5,6 +5,7 @@ import { container } from '../core/di/AppContainer';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useLogStore } from '../store/useLogStore';
 import { useAppStore } from '../store/useAppStore';
+import { getRoleLabel } from '../utils/roles';
 
 interface Props {
   apiEndpoint: string;
@@ -120,14 +121,6 @@ export function SystemLogViewer({ apiEndpoint }: Props) {
     }
   }, [apiEndpoint, logs.length, hasMoreSystemLogs]);
 
-  const _uniqueActions = useMemo(() => {
-    const actions = new Set<string>();
-    logs.forEach(log => {
-      if (log.actionType) actions.add(log.actionType.split('_')[0]); // GROUP BY CREATE/UPDATE/DELETE
-    });
-    return Array.from(actions);
-  }, [logs]);
-
   const describeDeviceFromUserAgent = (ua?: string): string => {
     if (!ua || typeof ua !== 'string') return '未知設備';
 
@@ -160,13 +153,11 @@ export function SystemLogViewer({ apiEndpoint }: Props) {
 
   const translateRole = (role?: string): string => {
     if (!role) return '';
-    const map: Record<string, string> = {
-      ADMIN: '管理員',
+    const extra: Record<string, string> = {
       DRIVER: '司機',
-      STAFF: '廠內人員',
       USER: '一般人員',
     };
-    return map[role.toUpperCase()] || role;
+    return extra[role.toUpperCase()] || getRoleLabel(role);
   };
 
   const translateApiAction = (action?: string): string => {

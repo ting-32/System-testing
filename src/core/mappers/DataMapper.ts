@@ -212,7 +212,7 @@ export class DataMapper {
   static mapOrders(rawOrders: any, customers?: Customer[]): Order[] {
     const list = this.extractArray(rawOrders);
     const orderMap: { [key: string]: Order } = {}; 
-    list.forEach((o: any, index: number) => { 
+    list.forEach((o: any) => { 
       let oid = o.訂單ID || o.id; 
       if (!oid || String(oid).trim() === '') {
         const custName = String(o.客戶名 || o.customerName || '未知客戶').trim().replace(/[\r\n]/g, '');

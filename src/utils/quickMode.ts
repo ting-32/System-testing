@@ -1,3 +1,5 @@
+import { setResolvedGasUrl } from './authStorage';
+
 export type QuickModeAction = 'status' | 'edit' | 'holiday' | 'delete' | 'create';
 export type QuickModeScope = 'orders' | 'holiday' | null;
 
@@ -56,7 +58,7 @@ export function parseQuickModeConfig(): QuickModeConfig {
 
   if (gasOverride && gasOverride.startsWith('https://')) {
     try {
-      localStorage.setItem('nm_gas_url', gasOverride);
+      setResolvedGasUrl(gasOverride);
     } catch {}
   }
 

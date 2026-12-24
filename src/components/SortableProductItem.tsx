@@ -1,6 +1,6 @@
 import React from 'react';
 import { motion, Reorder, useDragControls } from 'framer-motion';
-import { Box, Edit2, Trash2, GripVertical, RefreshCw } from 'lucide-react';
+import { Box, Edit2, Trash2, GripVertical } from 'lucide-react';
 import { Product } from '../types';
 import { PRODUCT_CATEGORIES } from '../constants';
 import { buttonTap } from './animations';
@@ -16,9 +16,6 @@ interface SortableProductItemProps {
 export const SortableProductItem: React.FC<SortableProductItemProps> = ({ product, onEdit, onDelete, onRetry }) => {
   const controls = useDragControls();
   const categoryColor = PRODUCT_CATEGORIES.find(c => c.id === product.category)?.color || '#E5E7EB';
-
-  const isPending = product._syncStatus === 'pending';
-  const isError = product._syncStatus === 'error';
 
   return (
     <Reorder.Item 

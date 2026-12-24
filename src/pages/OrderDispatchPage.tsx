@@ -1,11 +1,12 @@
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
 import { useAuth, UserRole } from '../context/AuthContext';
 import { usePermission, Can } from '../hooks/usePermission';
+import { getRoleLabel } from '../utils/roles';
+import { useStaffUsers } from '../hooks/useStaffUsers';
 import { 
   ClipboardList, 
   RefreshCw, 
   Search, 
-  Filter, 
   Trash2, 
   UserCheck, 
   AlertCircle, 
@@ -14,11 +15,9 @@ import {
   Loader2, 
   LogOut, 
   ShieldAlert,
-  ArrowUpDown,
   X,
   MessageCircle,
-  Send,
-  Check
+  Send
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { BatchCleanOrdersModal } from '../components/BatchCleanOrdersModal';
@@ -59,6 +58,7 @@ const STATUS_OPTIONS = [
 export const OrderDispatchPage: React.FC = () => {
   const { apiFetch, user, logout } = useAuth();
   const { can, role, userId } = usePermission();
+  const { fetchStaffUsers } = useStaffUsers();
 
   const [orders, setOrders] = useState<OrderDispatchItem[]>([]);
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
@@ -116,17 +116,19 @@ export const OrderDispatchPage: React.FC = () => {
   // 2. 主管/管理員載入員工名單
   const loadStaff = useCallback(async () => {
     if (can('assign_order')) {
-      try {
-        const res = await apiFetch('getStaffList');
-        const list = res.staff || res.data?.staff || (Array.isArray(res.data) ? res.data : []);
-        if (res.success && list && list.length > 0) {
-          setStaffList(list);
-        }
-      } catch (e) {
-        console.warn('載入員工名單失敗', e);
+      const list = await fetchStaffUsers({ preferFullList: false });
+      if (list.length > 0) {
+        setStaffList(
+          list.map((u) => ({
+            userId: u.userId,
+            name: u.name,
+            role: u.role as UserRole,
+            line_user_id: u.lineUserId
+          }))
+        );
       }
     }
-  }, [apiFetch, can]);
+  }, [fetchStaffUsers, can]);
 
   useEffect(() => {
     loadOrders();
@@ -381,7 +383,7 @@ export const OrderDispatchPage: React.FC = () => {
                   ? 'bg-blue-50 text-blue-700 border-blue-200'
                   : 'bg-emerald-50 text-emerald-700 border-emerald-200'
               }`}>
-                {role === 'admin' ? '最高管理員' : role === 'manager' ? '生產主管' : '作業同仁'}
+                {getRoleLabel(role)}
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">

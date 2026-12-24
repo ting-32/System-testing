@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { showToast } from '../utils/toast';
 import { motion } from 'framer-motion';
 import { X, ChevronLeft, ChevronRight } from 'lucide-react';
 import { WEEKDAYS } from '../constants';
@@ -50,7 +51,7 @@ export const HolidayCalendar: React.FC<{ holidays: string[]; offDays?: number[];
                 <motion.div key={idx} whileTap={isWeeklyOff || !item.day ? {} : { scale: 0.8 }} onClick={() => {
                   if (!item.dateStr) return;
                   if (isWeeklyOff) {
-                    alert('此為每週常態公休，請於上方設定更改');
+                    showToast('此為每週常態公休，請於上方設定更改', 'info');
                     return;
                   }
                   onToggle(item.dateStr);

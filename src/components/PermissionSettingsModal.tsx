@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { ROLE_LABELS } from '../utils/roles';
+import { useStaffUsers } from '../hooks/useStaffUsers';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Users,
@@ -67,6 +69,7 @@ interface ConfirmDialogState {
 export const PermissionSettingsModal: React.FC<PermissionSettingsModalProps> = ({ onClose, addToast }) => {
   const { apiFetch, user: currentUser } = useAuth();
   const { role: currentRole, isAdmin } = usePermission();
+  const { fetchStaffUsers } = useStaffUsers();
 
   const [activeTab, setActiveTab] = useState<'users' | 'matrix'>('users');
   const [loading, setLoading] = useState(false);
@@ -137,47 +140,27 @@ export const PermissionSettingsModal: React.FC<PermissionSettingsModalProps> = (
   const [bindCodeInfo, setBindCodeInfo] = useState<{ code: string; command: string; expiresAt: number } | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
 
-  // 載入使用者名單
   const fetchUsers = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiFetch('getAllUsers');
-      const userList: ManagedUser[] | null =
-        res.users ||
-        res.data?.users ||
-        (Array.isArray(res.data) ? res.data : null);
-
-      if (res.success && userList) {
-        setUsers(userList);
-      } else {
-        const staffRes = await apiFetch('getStaffList');
-        const staffList: any[] | null =
-          staffRes.staff ||
-          staffRes.data?.staff ||
-          (Array.isArray(staffRes.data) ? staffRes.data : null);
-
-        if (staffRes.success && staffList) {
-          const mapped: ManagedUser[] = staffList.map((s: any) => ({
-            userId: s.userId || s.id,
-            username: s.username || s.name,
-            name: s.name,
-            role: (s.role as UserRole) || 'staff',
-            status: s.status || 'ACTIVE',
-            line_user_id: s.line_user_id || s.lineUserId || '',
-            lastActive: s.lastActive || '',
-            source: s.source || 'USERS'
-          }));
-          setUsers(mapped);
-        } else if (!res.success) {
-          notify(res.error || '載入人員名單失敗', 'error');
-        }
-      }
+      const list = await fetchStaffUsers({ preferFullList: true });
+      const mapped: ManagedUser[] = list.map((s) => ({
+        userId: s.raw?.userId || s.userId,
+        username: s.raw?.username || s.username || s.name,
+        name: s.name,
+        role: (s.role as UserRole) || 'staff',
+        status: s.raw?.status || s.status || 'ACTIVE',
+        line_user_id: s.raw?.line_user_id || s.raw?.lineUserId || s.lineUserId || '',
+        lastActive: s.raw?.lastActive || '',
+        source: s.raw?.source || s.source || 'USERS'
+      }));
+      setUsers(mapped);
     } catch {
       notify('載入人員清單時發生連線異常', 'error');
     } finally {
       setLoading(false);
     }
-  }, [apiFetch, notify]);
+  }, [fetchStaffUsers, notify]);
 
   // 從後端同步最新權限矩陣
   const fetchServerMatrix = useCallback(async () => {
@@ -823,9 +806,9 @@ export const PermissionSettingsModal: React.FC<PermissionSettingsModalProps> = (
                                     : 'bg-emerald-50 text-emerald-700 border-emerald-200'
                                 }`}
                               >
-                                <option value="admin">最高管理員 (admin)</option>
-                                <option value="manager">工廠主管 (manager)</option>
-                                <option value="staff">作業員工 (staff)</option>
+                                <option value="admin">{ROLE_LABELS.admin} (admin)</option>
+                                <option value="manager">{ROLE_LABELS.manager} (manager)</option>
+                                <option value="staff">{ROLE_LABELS.staff} (staff)</option>
                               </select>
                             </td>
 
@@ -956,13 +939,13 @@ export const PermissionSettingsModal: React.FC<PermissionSettingsModalProps> = (
                     <tr className="bg-slate-50/90 border-b border-slate-200">
                       <th className="p-4 w-2/5 font-bold text-slate-700">操作權限名稱與說明</th>
                       <th className="p-4 text-center font-bold text-purple-700 bg-purple-50/40 border-l border-slate-200">
-                        最高管理員 (admin)
+                        {ROLE_LABELS.admin} (admin)
                       </th>
                       <th className="p-4 text-center font-bold text-blue-700 bg-blue-50/40 border-l border-slate-200">
-                        工廠主管 (manager)
+                        {ROLE_LABELS.manager} (manager)
                       </th>
                       <th className="p-4 text-center font-bold text-emerald-700 bg-emerald-50/40 border-l border-slate-200">
-                        作業員工 (staff)
+                        {ROLE_LABELS.staff} (staff)
                       </th>
                     </tr>
                   </thead>
@@ -1126,9 +1109,9 @@ export const PermissionSettingsModal: React.FC<PermissionSettingsModalProps> = (
                       onChange={(e) => setNewUserData({ ...newUserData, role: e.target.value as UserRole })}
                       className="w-full p-2.5 border border-slate-200 rounded-xl outline-none font-bold"
                     >
-                      <option value="staff">作業員工 (staff) - 僅能看/改自己被指派的單</option>
-                      <option value="manager">工廠主管 (manager) - 依矩陣開放營運權限</option>
-                      <option value="admin">最高管理員 (admin) - 擁有全部功能</option>
+                      <option value="staff">{ROLE_LABELS.staff} (staff) - 僅能看/改自己被指派的單</option>
+                      <option value="manager">{ROLE_LABELS.manager} (manager) - 依矩陣開放營運權限</option>
+                      <option value="admin">{ROLE_LABELS.admin} (admin) - 擁有全部功能</option>
                     </select>
                   </div>
                   <div className="pt-3 flex gap-2">
