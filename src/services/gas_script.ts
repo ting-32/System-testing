@@ -149,14 +149,34 @@ function normalizeDateStr(rawVal) {
   return formatted.replace(/\//g, '-').slice(0, 10);
 }
 
+// 將 Orders 分頁的 E 欄（配送時間）統一轉為純文字 24 小時制 HH:mm，避免被試算表轉成 1899 年 Date 物件或長字串
+function normalizeOrdersTimeRange_(sheet, startRow, rowsMatrix) {
+  if (!sheet || !rowsMatrix || rowsMatrix.length === 0) return;
+  const tz = (typeof SS !== 'undefined' && SS && SS.getSpreadsheetTimeZone) ? (SS.getSpreadsheetTimeZone() || "Asia/Taipei") : "Asia/Taipei";
+  let hasColE = false;
+  for (let i = 0; i < rowsMatrix.length; i++) {
+    if (rowsMatrix[i] && rowsMatrix[i].length > 4) {
+      rowsMatrix[i][4] = formatDeliveryTimeString(rowsMatrix[i][4], tz);
+      hasColE = true;
+    }
+  }
+  if (hasColE) {
+    sheet.getRange(startRow, 5, rowsMatrix.length, 1).setNumberFormat("@");
+  }
+}
+
 // 僅寫回實際異動到的連續列區塊，避免每次改狀態就重寫整張 ORDERS 表造成 15~30 秒鎖死與超時
 function flushUpdatedRows_(sheet, values, rowNumbers) {
   if (!rowNumbers || rowNumbers.length === 0) return;
   const sorted = Array.from(new Set(rowNumbers)).sort((a, b) => a - b);
+  const isOrdersSheet = sheet && typeof sheet.getName === 'function' && String(sheet.getName()).toLowerCase() === 'orders';
   let blockStart = sorted[0];
   let prevRow = sorted[0];
   const writeBlock = (startRow, endRow) => {
     const slice = values.slice(startRow - 1, endRow);
+    if (isOrdersSheet) {
+      normalizeOrdersTimeRange_(sheet, startRow, slice);
+    }
     safeSetValues(sheet, startRow, 1, slice);
   };
   for (let i = 1; i < sorted.length; i++) {
@@ -2015,6 +2035,7 @@ function createOrder(orderData) {
     
     if (rows.length > 0) {
       const lastRow = sheet.getLastRow();
+      normalizeOrdersTimeRange_(sheet, lastRow + 1, rows);
       safeSetValues(sheet, lastRow + 1, 1, rows);
     }
     invalidateLineCaches({ orders: true });
@@ -2106,7 +2127,9 @@ function updateOrderContent(orderData) {
       }
       
       if (updatedRowsCount > 0) {
-        safeSetValues(sheet, 2, 1, values.slice(1));
+        const bodyRows = values.slice(1);
+        normalizeOrdersTimeRange_(sheet, 2, bodyRows);
+        safeSetValues(sheet, 2, 1, bodyRows);
         invalidateLineCaches({ orders: true });
         return { lastUpdated: newLastUpdatedTs, version: currentVersion + 1 };
       }
@@ -2244,6 +2267,7 @@ function updateOrderContent(orderData) {
     }
     
     if (newRows.length > 0) {
+      normalizeOrdersTimeRange_(sheet, 2, newRows);
       safeSetValues(sheet, 2, 1, newRows);
     }
     invalidateLineCaches({ orders: true });
@@ -3249,6 +3273,7 @@ function generateTomorrowDefaultOrders(explicitDates) {
 
     if (newOrderRows.length > 0) {
       const lastRow = orderSheet.getLastRow();
+      normalizeOrdersTimeRange_(orderSheet, lastRow + 1, newOrderRows);
       safeSetValues(orderSheet, lastRow + 1, 1, newOrderRows);
     }
 
@@ -3825,7 +3850,9 @@ function syncLineOrders() {
     });
 
     if (newOrderRows.length > 0) {
-      safeSetValues(orderSheet, orderSheet.getLastRow() + 1, 1, newOrderRows);
+      const startRow = orderSheet.getLastRow() + 1;
+      normalizeOrdersTimeRange_(orderSheet, startRow, newOrderRows);
+      safeSetValues(orderSheet, startRow, 1, newOrderRows);
       // 清空已搬移的 LINE_ORDERS
       lineSheet.deleteRows(2, lineRows.length);
       notifyFirebase();
@@ -9261,14 +9288,21 @@ function formatDeliveryTimeString(rawVal, timeZone) {
     return Utilities.formatDate(rawVal, tz, "HH:mm");
   }
   const str = String(rawVal).trim();
-  // 若是 "Sat Dec 30 1899 09:40:00 GMT+0800..." 或包含 GMT / 1899 / 1900 等格式
-  if (str.includes("1899") || str.includes("1900") || str.includes("GMT") || str.includes("台灣標準時") || str.includes("Taipei Standard Time")) {
+  // 若是 "Sat Dec 30 1899 09:40:00 GMT+0800..." 或包含 GMT / 1899 / 1900 / 台北標準時間 等格式
+  if (str.includes("1899") || str.includes("1900") || str.includes("GMT") || str.includes("台灣標準時") || str.includes("台北標準時間") || str.includes("Taipei Standard Time")) {
     const match = str.match(/(\d{1,2}):(\d{2})(?::\d{2})?/);
     if (match) {
       const hh = match[1].padStart(2, '0');
       const mm = match[2];
       return `${hh}:${mm}`;
     }
+  }
+  // 統一純時間字串 (例如 "8:45" 或 "08:45:00") 為 24 小時制 "HH:mm"
+  const plainTimeMatch = str.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (plainTimeMatch) {
+    const hh = plainTimeMatch[1].padStart(2, '0');
+    const mm = plainTimeMatch[2];
+    return `${hh}:${mm}`;
   }
   return str;
 }

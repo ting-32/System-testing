@@ -26,8 +26,13 @@ const debounceProd = debounce(async (data: any) => {
   try { await localforage.setItem('nm_cache_products', data); } catch (e) { console.error(e); }
 }, 800);
 
-const debounceOrd = debounce(async (data: any) => {
-  try { await localforage.setItem('nm_cache_orders', data); } catch (e) { console.error(e); }
+const debounceOrd = debounce(async (data: any, onPersisted?: () => void) => {
+  try {
+    await localforage.setItem('nm_cache_orders', data);
+    if (onPersisted) onPersisted();
+  } catch (e) {
+    console.error(e);
+  }
 }, 800);
 
 const debounceTrips = debounce(async (data: any) => {
@@ -184,11 +189,32 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
     }
   }, [products]);
 
+  const pendingSyncTsRef = useRef<number | null>(null);
+  const pendingSyncModeRef = useRef<null | 'silent' | 'full' | 'silent_full'>(null);
+  const deltaRecoveryAtRef = useRef<number>(0);
+  const syncDataRef = useRef<((isSilent?: boolean, forceFull?: boolean) => Promise<void>) | null>(null);
+
+  const commitPendingSyncTs = useCallback(() => {
+    if (pendingSyncTsRef.current !== null) {
+      localStorage.setItem('nm_last_sync_ts', String(pendingSyncTsRef.current));
+      lastGlobalUpdateRef.current = pendingSyncTsRef.current;
+      pendingSyncTsRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
     if (typeof window !== 'undefined' && orders.length > 0) {
-      debounceOrd(orders);
+      if (pendingSyncTsRef.current !== null) {
+        // 剛完成雲端同步時立刻寫入 IndexedDB，寫入成功後才推進 nm_last_sync_ts，避免關分頁造成雙儲存競態
+        debounceOrd.cancel();
+        localforage.setItem('nm_cache_orders', orders)
+          .then(() => commitPendingSyncTs())
+          .catch((e) => console.error('寫入訂單快取失敗，保留舊 nm_last_sync_ts:', e));
+      } else {
+        debounceOrd(orders);
+      }
     }
-  }, [orders]);
+  }, [orders, commitPendingSyncTs]);
 
   const [isInitialLoading, setIsInitialLoading] = useState(true);
   const [isBackgroundSyncing, setIsBackgroundSyncing] = useState(false);
@@ -201,6 +227,11 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
   
   useEffect(() => {
     isSavingRef.current = isSaving;
+    if (!isSaving && !isSyncingRef.current && pendingSyncModeRef.current && syncDataRef.current) {
+      const nextMode = pendingSyncModeRef.current;
+      pendingSyncModeRef.current = null;
+      syncDataRef.current(nextMode !== 'full', nextMode === 'full' || nextMode === 'silent_full');
+    }
   }, [isSaving]);
 
   const [conflictData, setConflictData] = useState<{
@@ -212,17 +243,30 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
     serverData?: any;
   } | null>(null);
 
+  const queuePendingSync = (isSilent: boolean, forceFull: boolean) => {
+    if (!isSilent) {
+      pendingSyncModeRef.current = 'full';
+    } else if (forceFull) {
+      if (pendingSyncModeRef.current !== 'full') pendingSyncModeRef.current = 'silent_full';
+    } else if (pendingSyncModeRef.current === null) {
+      pendingSyncModeRef.current = 'silent';
+    }
+  };
+
   // Sync Data Logic
-  const syncData = useCallback(async (isSilent = false) => { 
+  const syncData = useCallback(async (isSilent = false, forceFull = false) => { 
     if (isSavingRef.current) {
-      console.log("UX Block: Bypassing sync while user is saving data.");
+      console.log("UX Block: Queueing sync while user is saving data.");
+      queuePendingSync(isSilent, forceFull);
+      return;
+    }
+
+    if (isSyncingRef.current) {
+      console.log("Sync already in progress, coalescing pending request.");
+      queuePendingSync(isSilent, forceFull);
       return;
     }
     
-    if (globalSyncController) {
-      console.log("Canceling previous stale sync request");
-      globalSyncController.abort();
-    }
     globalSyncController = new AbortController();
 
     if (!apiEndpoint) { 
@@ -262,7 +306,8 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
         localStorage.setItem('nm_force_full_sync_7', 'done');
       }
 
-      const since = lastSyncStr && isSilent ? Number(lastSyncStr) : 0;
+      const hasValidLocalOrders = latestDataRef.current.orders.length > 0;
+      const since = !forceFull && isSilent && lastSyncStr && hasValidLocalOrders ? Number(lastSyncStr) : 0;
       
       const endpointParams = {
         type: since > 0 ? 'sync_delta' : 'init',
@@ -274,10 +319,7 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
       const result = await container.syncRepo.sync(endpointParams, isSilent, globalSyncController.signal);
       
       if (result) { 
-        if (result.serverGlobalTs) {
-           localStorage.setItem('nm_last_sync_ts', String(result.serverGlobalTs));
-           lastGlobalUpdateRef.current = result.serverGlobalTs;
-        }
+        const nextServerGlobalTs = result.serverGlobalTs || 0;
 
         const mappedCustomers: Customer[] = DataMapper.mapCustomers(result.customers || []);
         const mappedProducts: Product[] = DataMapper.mapProducts(result.products || []);
@@ -388,6 +430,23 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
         // ========================================================
         
         if (since > 0 && result.serverGlobalTs) {
+           // 💡 反向防呆：檢查雲端 allActiveOrderIds 是否有本地漏掉的訂單
+           if (Array.isArray(result.allActiveOrderIds) && result.allActiveOrderIds.length > 0) {
+              const knownIds = new Set<string>();
+              latestDataRef.current.orders.forEach(o => knownIds.add(o.id));
+              newOrders.forEach(o => knownIds.add(o.id));
+              const hasMissingCloudOrder = result.allActiveOrderIds.some(id => id && !knownIds.has(id));
+              const canRecover = Date.now() - deltaRecoveryAtRef.current > 30000;
+              if (hasMissingCloudOrder && canRecover) {
+                 console.warn('偵測到雲端訂單與本地快取不一致，自動執行靜默全量同步補齊...');
+                 deltaRecoveryAtRef.current = Date.now();
+                 localStorage.removeItem('nm_last_sync_ts');
+                 pendingSyncTsRef.current = null;
+                 queuePendingSync(true, true);
+                 return;
+              }
+           }
+
            // 💡 訂單依然做增量合併，但字典檔 (客戶/商品) 採用全量覆蓋
            if (mappedCustomers.length > 0) {
               setCustomers(curr => mergeWithPendingMutations(curr, mappedCustomers));
@@ -398,7 +457,9 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
            if (fetchedTrips.length > 0) {
               setTrips(fetchedTrips);
            }
-           if (newOrders.length > 0 || (result.allActiveOrderIds && result.allActiveOrderIds.length > 0)) {
+           const willMutateOrders = newOrders.length > 0 || (result.allActiveOrderIds && result.allActiveOrderIds.length > 0);
+           if (willMutateOrders) {
+              if (nextServerGlobalTs) pendingSyncTsRef.current = nextServerGlobalTs;
               setOrders(currentOrders => {
                  const mergedMap = new Map();
                  currentOrders.forEach(o => mergedMap.set(o.id, o));
@@ -466,17 +527,38 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
 
                  return Array.from(mergedMap.values());
               });
+           } else if (nextServerGlobalTs) {
+              // 沒有任何訂單異動時，確認本地快取已存在後直接推進時間戳
+              if (latestDataRef.current.orders.length > 0) {
+                 localStorage.setItem('nm_last_sync_ts', String(nextServerGlobalTs));
+                 lastGlobalUpdateRef.current = nextServerGlobalTs;
+              }
            }
         } else {
            // Full replacement
+           deltaRecoveryAtRef.current = 0;
            setCustomers(curr => mergeWithPendingMutations(curr, mappedCustomers));
            setProducts(curr => mergeWithPendingMutations(curr, mappedProducts));
            if (fetchedTrips.length > 0) {
                setTrips(fetchedTrips);
            }
+
+           const activeNewOrders = newOrders.filter(o => String(o.status) !== 'DELETED');
+           if (nextServerGlobalTs) {
+              if (activeNewOrders.length > 0 || latestDataRef.current.orders.some(o => o.syncStatus === 'pending' || o.syncStatus === 'error')) {
+                 pendingSyncTsRef.current = nextServerGlobalTs;
+              } else {
+                 try {
+                   await localforage.setItem('nm_cache_orders', []);
+                   localStorage.setItem('nm_last_sync_ts', String(nextServerGlobalTs));
+                   lastGlobalUpdateRef.current = nextServerGlobalTs;
+                 } catch (e) {
+                   console.error('寫入空白訂單快取失敗:', e);
+                 }
+              }
+           }
            
            setOrders(currentOrders => {
-             const activeNewOrders = newOrders.filter(o => String(o.status) !== 'DELETED');
              const mergedOrders = [...activeNewOrders];
              
              currentOrders.forEach(localOrder => {
@@ -532,8 +614,20 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
       setIsInitialLoading(false); 
       setIsBackgroundSyncing(false);
       isSyncingRef.current = false;
+      globalSyncController = null;
+      if (pendingSyncModeRef.current && !isSavingRef.current && syncDataRef.current) {
+        const nextMode = pendingSyncModeRef.current;
+        pendingSyncModeRef.current = null;
+        setTimeout(() => {
+          syncDataRef.current?.(nextMode !== 'full', nextMode === 'full' || nextMode === 'silent_full');
+        }, 0);
+      }
     } 
   }, [apiEndpoint, addToast]);
+
+  useEffect(() => {
+    syncDataRef.current = syncData;
+  }, [syncData]);
 
   // Auth Functions
   const handleLogin = async (usernameOrPwd: string, maybePwd?: string) => { 
@@ -850,12 +944,14 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
   useEffect(() => { 
     if (isAuthenticated) { 
       Promise.all([
-        localforage.getItem('nm_cache_customers'),
-        localforage.getItem('nm_cache_products'),
-        localforage.getItem('nm_cache_orders')
+        localforage.getItem<Customer[]>('nm_cache_customers'),
+        localforage.getItem<Product[]>('nm_cache_products'),
+        localforage.getItem<Order[]>('nm_cache_orders')
       ]).then(([c, p, o]) => {
-        const hasCache = !!(c || p || o);
-        syncData(hasCache); 
+        const hasValidOrdersCache = Array.isArray(o) && o.length > 0;
+        const hasLastSyncTs = Number(localStorage.getItem('nm_last_sync_ts') || 0) > 0;
+        const canUseDeltaSync = !!(c && p && hasValidOrdersCache && hasLastSyncTs);
+        syncData(canUseDeltaSync, !canUseDeltaSync);
       });
     } 
   }, [isAuthenticated, syncData]);

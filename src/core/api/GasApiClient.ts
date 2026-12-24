@@ -48,7 +48,7 @@ export class GasApiClient implements ApiClient {
           headers: finalConfig.headers,
           body: JSON.stringify(payload),
           signal: finalConfig.signal
-        }, undefined, 2, 1500, finalConfig.silentFail, timeoutToUse);
+        }, undefined, 0, 1500, finalConfig.silentFail, timeoutToUse);
       } catch (err: any) {
         if (err.message === 'ABORTED_BY_USER' || err.message === 'ABORTED') {
            throw err;
@@ -140,7 +140,7 @@ export class GasApiClient implements ApiClient {
 
     const finalConfig = { ...this.baseConfig, ...config };
     const timeoutToUse = finalConfig.timeoutMs ?? 40000;
-    const maxRetries = 3;
+    const maxRetries = 2;
     
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       let res;
@@ -149,7 +149,7 @@ export class GasApiClient implements ApiClient {
           redirect: finalConfig.redirect, 
           headers: finalConfig.headers, 
           signal: finalConfig.signal 
-        }, undefined, 2, 1500, finalConfig.silentFail, timeoutToUse);
+        }, undefined, 0, 1500, finalConfig.silentFail, timeoutToUse);
       } catch (err: any) {
         if (err.message === 'ABORTED_BY_USER' || err.message === 'ABORTED') {
            throw err;

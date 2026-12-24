@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { 
-  Plus, CalendarDays, Bot, FileText, Search, X, Mic, Filter, 
+  Plus, CalendarDays, Bot, FileText, Search, X, Mic, Filter, MoreHorizontal,
   Layers, ChevronDown, ChevronUp, Copy, MapPin, Calculator, Trash2, History
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -133,7 +133,32 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   const [viewingCustomerProfile, setViewingCustomerProfile] = useState<string | null>(null);
   const [viewingCustomerReport, setViewingCustomerReport] = useState<string | null>(null);
   const [showBatchCleanModal, setShowBatchCleanModal] = useState(false);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
   const { role } = usePermission();
+
+  useEffect(() => {
+    if (!showMoreMenu) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setShowMoreMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [showMoreMenu]);
+
+  useEffect(() => {
+    if (isScrollingDown && showMoreMenu) setShowMoreMenu(false);
+  }, [isScrollingDown, showMoreMenu]);
+
+  const selectedDateWeekday = useMemo(() => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(selectedDate || '');
+    if (!m) return '';
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    if (isNaN(d.getTime())) return '';
+    return `(${['日', '一', '二', '三', '四', '五', '六'][d.getDay()]})`;
+  }, [selectedDate]);
   
   // ======== State moved to App.tsx & passed down via props ========
   // isAddingOrder, editingOrderId, quickAddData, lastOrderCandidate, orderForm
@@ -215,68 +240,116 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   return (
     <>
       <div className="space-y-6 relative">
-        <div className="sticky top-0 z-30 bg-morandi-oatmeal py-2 space-y-2 px-1 mb-2 shadow-sm rounded-b-[20px] pb-4">
-           {/* Top UI */}
+        <div className="sticky top-0 z-30 bg-morandi-oatmeal py-2 space-y-2 px-1 mb-2 shadow-sm rounded-b-[20px] pb-3">
+           {/* Row 1: Date + Primary Actions */}
            <motion.div 
              initial={false}
              animate={{ height: (isScrollingDown && layoutMode === 'compact') ? 0 : 'auto', opacity: (isScrollingDown && layoutMode === 'compact') ? 0 : 1, overflow: 'hidden' }}
              transition={{ duration: 0.3, ease: 'easeInOut' }}
-             className="flex items-center justify-between"
+             className="flex items-center gap-2"
            >
-              <motion.button whileTap={buttonTap} onClick={() => setIsDatePickerOpen(true)} className="flex-1 mr-2 flex items-center gap-3 bg-white p-3 rounded-[20px] shadow-sm border border-slate-200 active:scale-95 transition-all">
-                <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-morandi-blue/10"><CalendarDays className="w-5 h-5 text-morandi-blue" /></div>
-                <div><p className="text-[10px] font-bold text-morandi-pebble uppercase tracking-widest">出貨日期</p><p className="font-bold text-morandi-charcoal text-lg tracking-tight">{selectedDate}</p></div>
+              <motion.button
+                whileTap={buttonTap}
+                onClick={() => setIsDatePickerOpen(true)}
+                className="flex-1 min-w-0 h-12 flex items-center justify-between gap-2 bg-white px-3 rounded-[16px] shadow-sm border border-slate-200 transition-all"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <CalendarDays className="w-4 h-4 text-morandi-blue shrink-0" />
+                  <span className="font-bold text-morandi-charcoal text-[15px] tracking-tight whitespace-nowrap truncate">
+                    {selectedDate} {selectedDateWeekday}
+                  </span>
+                </div>
+                <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
               </motion.button>
               
-              <div className="flex gap-2 shrink-0">
-                {(role === 'admin' || role === 'manager') && (
-                  <motion.button 
-                    whileTap={buttonTap} 
-                    onClick={() => { triggerHaptic(); setShowBatchCleanModal(true); }} 
-                    className="w-14 h-14 rounded-[20px] bg-white text-morandi-pink border border-morandi-pink/30 shadow-sm flex items-center justify-center hover:bg-morandi-pink/10 transition-all cursor-pointer"
-                    title="條件式快速批次清理訂單 (管理員專用)"
-                  >
-                     <Trash2 className="w-5 h-5 text-morandi-pink" />
-                  </motion.button>
-                )}
+              <div className="flex items-center gap-2 shrink-0">
                 <motion.button 
                   whileTap={buttonTap} 
                   onClick={() => { triggerHaptic(); setIsAutoOrderDashboardOpen(true); }} 
-                  className="relative flex items-center justify-center gap-2 w-14 h-14 md:w-auto md:px-4 rounded-[20px] text-white font-bold shadow-md transition-all bg-gradient-to-br from-morandi-blue to-indigo-500 hover:shadow-lg"
+                  className="h-12 px-3 lg:px-4 flex items-center justify-center gap-1.5 rounded-[16px] text-white font-bold shadow-md transition-all bg-gradient-to-br from-morandi-blue to-indigo-500 hover:shadow-lg whitespace-nowrap"
+                  title="自動建單預覽"
                 >
-                  <Bot className="w-6 h-6" />
-                  <span className="hidden md:inline">自動建單預覽</span>
+                  <Bot className="w-5 h-5 shrink-0" />
+                  <span className="hidden lg:inline text-sm">自動建單預覽</span>
                   {prediction?.greenZone?.length > 0 && (
-                    <span className="absolute -top-2 -right-2 bg-rose-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full shadow-sm border-2 border-white">預計 {prediction.greenZone.length} 單</span>
+                    <span className="bg-rose-500 text-white text-[11px] font-black min-w-[20px] h-5 px-1.5 rounded-full flex items-center justify-center leading-none">
+                      {prediction.greenZone.length}
+                    </span>
                   )}
                 </motion.button>
-                <motion.button whileTap={buttonTap} onClick={() => setActiveTab('work')} className="w-14 h-14 rounded-[20px] bg-white text-morandi-pebble border border-slate-200 shadow-sm flex items-center justify-center hover:bg-slate-50 transition-all">
-                   <FileText className="w-6 h-6" />
+                <motion.button
+                  whileTap={buttonTap}
+                  onClick={() => setActiveTab('work')}
+                  className="w-12 h-12 rounded-[16px] bg-white text-morandi-pebble border border-slate-200 shadow-sm flex items-center justify-center hover:bg-slate-50 transition-all shrink-0"
+                  title="備貨單"
+                >
+                  <FileText className="w-5 h-5" />
                 </motion.button>
               </div>
            </motion.div>
 
-           {/* Search & Filter */}
+           {/* Row 2: Search + Filter + More Menu */}
            <motion.div
              initial={false}
-             animate={{ height: isScrollingDown ? 0 : 'auto', opacity: isScrollingDown ? 0 : 1, overflow: 'hidden', marginTop: (isScrollingDown && layoutMode === 'compact') ? 0 : undefined }}
+             animate={{ height: isScrollingDown ? 0 : 'auto', opacity: isScrollingDown ? 0 : 1, overflow: isScrollingDown ? 'hidden' : 'visible', marginTop: (isScrollingDown && layoutMode === 'compact') ? 0 : undefined }}
              transition={{ duration: 0.3, ease: 'easeInOut' }}
              className="space-y-2"
            >
              <div className="flex gap-2 items-center">
-               <div className="relative flex-1 flex items-center">
-                 <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                 <input type="text" placeholder="搜尋客戶名稱或電話..." className="w-full pl-10 pr-20 py-3 bg-white rounded-[20px] border border-slate-200 shadow-sm text-sm font-bold text-morandi-charcoal focus:ring-2 focus:ring-morandi-blue transition-all placeholder:text-gray-300" value={orderSearch} onChange={(e) => setOrderSearch(e.target.value)} />
-                 <div className="absolute right-2 flex items-center gap-1">
+               <div className="relative flex-1 min-w-0 flex items-center">
+                 <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
+                 <input
+                   type="text"
+                   placeholder="搜尋客戶名稱或電話..."
+                   className="w-full h-12 pl-10 pr-16 bg-white rounded-[16px] border border-slate-200 shadow-sm text-sm font-bold text-morandi-charcoal focus:ring-2 focus:ring-morandi-blue transition-all placeholder:text-gray-300"
+                   value={orderSearch}
+                   onChange={(e) => setOrderSearch(e.target.value)}
+                 />
+                 <div className="absolute right-2 flex items-center gap-0.5">
                    {orderSearch && <button onClick={() => setOrderSearch('')} className="p-1 rounded-full bg-gray-100 text-gray-400 hover:bg-gray-200"><X className="w-3 h-3" /></button>}
                    <button onClick={() => setIsVoiceModalOpen(true)} className={`p-1.5 rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-morandi-blue bg-transparent ${isProcessingVoice ? 'text-rose-500 animate-pulse' : 'text-gray-400 hover:text-blue-500 hover:bg-gray-100'}`}><Mic className="w-5 h-5" /></button>
                  </div>
                </div>
                
-               <button onClick={() => setShowOrderDeliveryFilters(!showOrderDeliveryFilters)} className={`relative flex-shrink-0 w-12 h-12 rounded-[20px] border flex items-center justify-center transition-all shadow-sm ${showOrderDeliveryFilters || orderDeliveryFilter.length > 0 ? 'bg-slate-700 text-white border-slate-700' : 'bg-white text-gray-400 border-slate-200 hover:bg-slate-50'}`}>
+               <button onClick={() => setShowOrderDeliveryFilters(!showOrderDeliveryFilters)} className={`relative flex-shrink-0 w-12 h-12 rounded-[16px] border flex items-center justify-center transition-all shadow-sm ${showOrderDeliveryFilters || orderDeliveryFilter.length > 0 ? 'bg-slate-700 text-white border-slate-700' : 'bg-white text-gray-400 border-slate-200 hover:bg-slate-50'}`} title="篩選配送方式">
                  <Filter className="w-5 h-5" />
                  {orderDeliveryFilter.length > 0 && <span className="absolute -top-1 -right-1 bg-rose-500 border-2 border-white text-white rounded-full w-4 h-4 flex items-center justify-center text-[10px] font-bold">{orderDeliveryFilter.length}</span>}
                </button>
+
+               {(role === 'admin' || role === 'manager') && (
+                 <div className="relative shrink-0" ref={moreMenuRef}>
+                   <button
+                     onClick={() => { triggerHaptic(); setShowMoreMenu(prev => !prev); }}
+                     className={`w-12 h-12 rounded-[16px] border flex items-center justify-center transition-all shadow-sm ${showMoreMenu ? 'bg-slate-700 text-white border-slate-700' : 'bg-white text-gray-400 border-slate-200 hover:bg-slate-50'}`}
+                     title="更多操作"
+                   >
+                     <MoreHorizontal className="w-5 h-5" />
+                   </button>
+                   <AnimatePresence>
+                     {showMoreMenu && (
+                       <motion.div
+                         initial={{ opacity: 0, y: -6, scale: 0.96 }}
+                         animate={{ opacity: 1, y: 0, scale: 1 }}
+                         exit={{ opacity: 0, y: -6, scale: 0.96 }}
+                         transition={{ duration: 0.15 }}
+                         className="absolute right-0 top-14 z-50 w-52 bg-white rounded-[16px] shadow-xl border border-slate-200 p-1.5"
+                       >
+                         <button
+                           onClick={() => {
+                             triggerHaptic();
+                             setShowMoreMenu(false);
+                             setShowBatchCleanModal(true);
+                           }}
+                           className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-[12px] text-left text-sm font-bold text-rose-500 hover:bg-rose-50 transition-colors"
+                         >
+                           <Trash2 className="w-4 h-4 shrink-0" />
+                           <span>條件式批次清理訂單</span>
+                         </button>
+                       </motion.div>
+                     )}
+                   </AnimatePresence>
+                 </div>
+               )}
              </div>
 
              <AnimatePresence>
