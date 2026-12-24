@@ -190,18 +190,19 @@ export function setupMockBackend() {
             let userList = getStorage('users');
             if (!userList || userList.length === 0) {
               userList = [
-                { userId: 'admin', username: 'admin', name: '王廠長', role: 'admin', status: 'ACTIVE', line_user_id: '' },
-                { userId: 'manager1', username: 'manager1', name: '李領班', role: 'manager', status: 'ACTIVE', line_user_id: '' },
-                { userId: 'staff1', username: 'staff1', name: '陳師傅', role: 'staff', status: 'ACTIVE', line_user_id: 'U9948102938472910482019482019482' },
-                { userId: 'staff2', username: 'staff2', name: '張師傅', role: 'staff', status: 'ACTIVE', line_user_id: '' },
-                { userId: 'staff3', username: 'staff3', name: '林司機', role: 'staff', status: 'ACTIVE', line_user_id: 'U8849201948201928401928401928401' }
+                { userId: 'admin', username: 'admin', name: '王廠長', role: 'admin', status: 'ACTIVE', line_user_id: '', lastActive: '2026-12-23 09:00', source: 'USERS' },
+                { userId: 'manager1', username: 'manager1', name: '李領班', role: 'manager', status: 'ACTIVE', line_user_id: '', lastActive: '2026-12-23 08:30', source: 'USERS' },
+                { userId: 'staff1', username: 'staff1', name: '陳師傅', role: 'staff', status: 'ACTIVE', line_user_id: 'U9948102938472910482019482019482', lastActive: '2026-12-22 17:15', source: 'USERS' },
+                { userId: 'staff2', username: 'staff2', name: '張師傅', role: 'staff', status: 'ACTIVE', line_user_id: '', lastActive: '', source: 'USERS' },
+                { userId: 'staff3', username: 'staff3', name: '林司機', role: 'staff', status: 'ACTIVE', line_user_id: 'U8849201948201928401928401928401', lastActive: '2026-12-23 06:10', source: 'USERS' }
               ];
               setStorage('users', userList);
             }
+            const visibleUsers = userList.filter((u: any) => u.status !== 'DELETED');
             return new Response(JSON.stringify({ 
               success: true, 
-              users: userList,
-              data: { success: true, users: userList } 
+              users: visibleUsers,
+              data: { success: true, users: visibleUsers } 
             }), { status: 200 });
           }
 
@@ -209,30 +210,58 @@ export function setupMockBackend() {
             let userList = getStorage('users') || [];
             const req = body.data || body;
             const targetId = req.userId;
+            const actionType = String(req.actionType || '').toUpperCase();
 
-            if (req.actionType === 'CREATE') {
+            if (actionType === 'CREATE') {
+              const dup = userList.some((u: any) => u.status !== 'DELETED' && (u.userId === req.userId || u.username === req.username));
+              if (dup) {
+                return new Response(JSON.stringify({ success: false, error: '該帳號或工號已存在，無法重複建立' }), { status: 200 });
+              }
               const newUser = {
                 userId: req.userId,
                 username: req.username,
                 name: req.name,
                 role: req.role || 'staff',
-                status: req.status || 'ACTIVE',
-                line_user_id: req.line_user_id || req.lineUserId || ''
+                status: 'ACTIVE',
+                line_user_id: req.line_user_id || req.lineUserId || '',
+                lastActive: '',
+                tokenVersion: 1,
+                source: 'USERS'
               };
               userList.push(newUser);
-            } else if (req.actionType === 'UPDATE_ROLE') {
-              userList = userList.map((u: any) => u.userId === targetId ? { ...u, role: req.role } : u);
-            } else if (req.actionType === 'TOGGLE_STATUS') {
-              userList = userList.map((u: any) => u.userId === targetId ? { ...u, status: req.status } : u);
-            } else if (req.actionType === 'UPDATE_LINE_ID') {
-              const newLineId = (req.line_user_id !== undefined ? req.line_user_id : req.lineUserId) || '';
-              userList = userList.map((u: any) => u.userId === targetId ? { ...u, line_user_id: String(newLineId).trim() } : u);
-            } else if (req.actionType === 'RESET_PASSWORD') {
-              // Password updated
+            } else if (actionType === 'UPDATE_PROFILE') {
+              userList = userList.map((u: any) => u.userId === targetId ? { ...u, name: req.name || u.name, username: req.username || u.username } : u);
+            } else if (actionType === 'UPDATE_ROLE') {
+              userList = userList.map((u: any) => u.userId === targetId ? { ...u, role: req.role, tokenVersion: (u.tokenVersion || 1) + 1 } : u);
+            } else if (actionType === 'TOGGLE_STATUS') {
+              userList = userList.map((u: any) => u.userId === targetId ? { ...u, status: req.status, tokenVersion: req.status === 'DISABLED' ? (u.tokenVersion || 1) + 1 : (u.tokenVersion || 1) } : u);
+            } else if (actionType === 'UPDATE_LINE_ID') {
+              const newLineId = String((req.line_user_id !== undefined ? req.line_user_id : req.lineUserId) || '').trim();
+              const dupLine = newLineId ? userList.find((u: any) => u.status !== 'DELETED' && u.userId !== targetId && u.line_user_id === newLineId) : null;
+              if (dupLine) {
+                return new Response(JSON.stringify({ success: false, error: `此 LINE User ID 已綁定給「${dupLine.name}」` }), { status: 200 });
+              }
+              userList = userList.map((u: any) => u.userId === targetId ? { ...u, line_user_id: newLineId } : u);
+            } else if (actionType === 'RESET_PASSWORD' || actionType === 'REVOKE_TOKENS') {
+              userList = userList.map((u: any) => u.userId === targetId ? { ...u, tokenVersion: (u.tokenVersion || 1) + 1 } : u);
+            } else if (actionType === 'DELETE') {
+              userList = userList.map((u: any) => u.userId === targetId ? { ...u, status: 'DELETED', line_user_id: '', tokenVersion: (u.tokenVersion || 1) + 1 } : u);
             }
 
             setStorage('users', userList);
-            return new Response(JSON.stringify({ success: true, users: userList }), { status: 200 });
+            return new Response(JSON.stringify({ success: true, users: userList.filter((u: any) => u.status !== 'DELETED') }), { status: 200 });
+          }
+
+          if (action === 'generateLineBindCode') {
+            const req = body.data || body;
+            const targetUserId = String(req.userId || '').trim();
+            const code = String(Math.floor(100000 + Math.random() * 900000));
+            return new Response(JSON.stringify({
+              success: true,
+              code,
+              command: `#綁定 ${targetUserId} ${code}`,
+              expiresInSec: 600
+            }), { status: 200 });
           }
 
           if (action === 'testLineMessage') {
@@ -331,12 +360,17 @@ export function setupMockBackend() {
             }), { status: 200 });
           }
 
+          if (action === 'getPermissionMatrix') {
+            const matrix = getStorage('permission_matrix') || null;
+            return new Response(JSON.stringify({ success: true, matrix }), { status: 200 });
+          }
+
           if (action === 'savePermissionMatrix') {
             const matrix = body.matrix || (data && data.matrix);
             if (matrix) {
               setStorage('permission_matrix', matrix);
             }
-            return new Response(JSON.stringify({ success: true }), { status: 200 });
+            return new Response(JSON.stringify({ success: true, matrix }), { status: 200 });
           }
 
           if (action === 'dryRunRule' || action === 'testRule') {
@@ -558,59 +592,68 @@ export function setupMockBackend() {
               };
 
               const previewSamples: Array<{ recipientName: string; previewText: string }> = [];
-              if ((briefing.groupBy || 'BY_DRIVER') === 'BY_DRIVER') {
-                const byDriver: Record<string, any[]> = {};
-                const unassigned: any[] = [];
-                scopedOrders.forEach((o: any) => {
-                  const aId = String(o.assignedTo || o.assigned_to || '').trim();
-                  const u = usersAll.find((x: any) => x.userId === aId);
-                  if (aId && u?.line_user_id) {
-                    if (!byDriver[aId]) byDriver[aId] = [];
-                    byDriver[aId].push(o);
-                  } else {
-                    unassigned.push(o);
+              if (scopedOrders.length > 0) {
+                if ((briefing.groupBy || 'BY_DRIVER') === 'BY_DRIVER') {
+                  const byDriver: Record<string, any[]> = {};
+                  const unassigned: any[] = [];
+                  scopedOrders.forEach((o: any) => {
+                    const aId = String(o.assignedTo || o.assigned_to || '').trim();
+                    const u = usersAll.find((x: any) => x.userId === aId);
+                    if (aId && u?.line_user_id) {
+                      if (!byDriver[aId]) byDriver[aId] = [];
+                      byDriver[aId].push(o);
+                    } else {
+                      unassigned.push(o);
+                    }
+                  });
+                  Object.entries(byDriver).forEach(([aId, list]) => {
+                    const u = usersAll.find((x: any) => x.userId === aId);
+                    const txt = renderCustomMock(list, false);
+                    if (txt) {
+                      previewSamples.push({ recipientName: `${u?.name || aId} (司機)`, previewText: txt });
+                    }
+                  });
+                  if ((unassigned.length > 0 && briefing.fallbackToAdminIfUnassigned !== false) || missingIncluded.length > 0) {
+                    const adminTxt = renderCustomMock(briefing.fallbackToAdminIfUnassigned !== false ? unassigned : [], true);
+                    if (adminTxt) {
+                      previewSamples.push({ recipientName: '管理員 (監控／未指派補送)', previewText: adminTxt });
+                    }
                   }
-                });
-                Object.entries(byDriver).forEach(([aId, list]) => {
-                  const u = usersAll.find((x: any) => x.userId === aId);
-                  const txt = renderCustomMock(list, false);
-                  if (txt) {
-                    previewSamples.push({ recipientName: `${u?.name || aId} (司機)`, previewText: txt });
+                } else if (briefing.groupBy === 'SPECIFIC_STAFF') {
+                  const staffIds: string[] = Array.isArray(briefing.targetStaffIds) ? briefing.targetStaffIds : [];
+                  const selectedUsers = staffIds
+                    .map(id => usersAll.find((u: any) => u.userId === id || u.username === id))
+                    .filter((u: any) => Boolean(u?.line_user_id));
+                  if (selectedUsers.length > 0) {
+                    const txt = renderCustomMock(scopedOrders, true);
+                    if (txt) {
+                      previewSamples.push({
+                        recipientName: `指定用戶：${selectedUsers.map((u: any) => u.name).join('、')}`,
+                        previewText: txt
+                      });
+                    }
                   }
-                });
-                if ((unassigned.length > 0 && briefing.fallbackToAdminIfUnassigned !== false) || missingIncluded.length > 0) {
-                  const adminTxt = renderCustomMock(briefing.fallbackToAdminIfUnassigned !== false ? unassigned : [], true);
-                  if (adminTxt) {
-                    previewSamples.push({ recipientName: '管理員 (監控／未指派補送)', previewText: adminTxt });
-                  }
-                }
-              } else if (briefing.groupBy === 'SPECIFIC_STAFF') {
-                const staffIds: string[] = Array.isArray(briefing.targetStaffIds) ? briefing.targetStaffIds : [];
-                const selectedUsers = staffIds
-                  .map(id => usersAll.find((u: any) => u.userId === id || u.username === id))
-                  .filter((u: any) => Boolean(u?.line_user_id));
-                if (selectedUsers.length > 0 && (scopedOrders.length > 0 || missingIncluded.length > 0 || briefing.emptyStoreBehavior === 'SHOW_NO_ORDER')) {
+                } else {
                   const txt = renderCustomMock(scopedOrders, true);
                   if (txt) {
-                    previewSamples.push({
-                      recipientName: `指定用戶：${selectedUsers.map((u: any) => u.name).join('、')}`,
-                      previewText: txt
-                    });
+                    previewSamples.push({ recipientName: '預設管理員 (客製化標籤模板)', previewText: txt });
                   }
                 }
-              } else if (scopedOrders.length > 0 || missingIncluded.length > 0 || briefing.emptyStoreBehavior === 'SHOW_NO_ORDER') {
-                const txt = renderCustomMock(scopedOrders, true);
-                if (txt) {
-                  previewSamples.push({ recipientName: '預設管理員 (客製化標籤模板)', previewText: txt });
-                }
               }
+
+              const skipReason = scopedOrders.length === 0
+                ? (todayOrders.length > 0
+                    ? `全廠今日有 ${todayOrders.length} 筆訂單，但皆不在本簡報白名單店家內（未發送 LINE，已記錄於執行日誌）`
+                    : `今日（${titleDate}）無有效配送訂單（未發送 LINE，已記錄於執行日誌）`)
+                : (previewSamples.length === 0 ? '今日有訂單但找不到可接收 LINE 的司機或管理員' : undefined);
 
               const dryResult = [{
                 ruleId: briefing.id || 'DAILY_BRIEFING',
                 ruleName: briefing.name || '每日出車簡報',
                 status: previewSamples.length > 0 ? 'SUCCESS' : 'SKIPPED',
                 details: {
-                  reason: previewSamples.length > 0 ? undefined : '今日標籤白名單店家尚無有效訂單',
+                  reason: skipReason,
+                  todayTotalOrders: todayOrders.length,
                   customersEvaluated: includedIds.length,
                   customersMatched: new Set(scopedOrders.map((o: any) => o.customerName)).size,
                   ordersMatched: scopedOrders.length,
@@ -676,7 +719,7 @@ export function setupMockBackend() {
             };
 
             const previewSamples: Array<{ recipientName: string; previewText: string }> = [];
-            if (todayOrders.length > 0 || missingWatchlist.length > 0) {
+            if (todayOrders.length > 0) {
               if ((briefing.groupBy || 'BY_DRIVER') === 'BY_DRIVER') {
                 const byDriver: Record<string, any[]> = {};
                 const unassigned: any[] = [];

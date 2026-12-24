@@ -114,10 +114,16 @@ export function NotificationLogViewer({ apiEndpoint }: Props) {
           <p className="mb-2"><span className="font-semibold text-rose-600">發生錯誤：</span> {details.Error || '不明原因'}</p>
         )}
         {details.customersEvaluated !== undefined && (
-          <p className="mb-1 text-slate-600">名單篩選：共 <span className="font-medium">{details.customersEvaluated}</span> 間店營業中。</p>
+          <p className="mb-1 text-slate-600">名單範圍：共 <span className="font-medium">{details.customersEvaluated}</span> 家。</p>
         )}
         {details.customersMatched !== undefined && (
           <p className="mb-1 text-slate-600">條件判定：共 <span className="font-medium">{details.customersMatched}</span> 家符合條件。</p>
+        )}
+        {details.ordersMatched !== undefined && (
+          <p className="mb-1 text-slate-600">
+            訂單比對：本次符合 <span className="font-medium">{details.ordersMatched}</span> 筆
+            {details.todayTotalOrders !== undefined ? `（全廠今日有效訂單共 ${details.todayTotalOrders} 筆）` : ''}。
+          </p>
         )}
         {Array.isArray(details.diagnosticBreakdown) && details.diagnosticBreakdown.length > 0 && (
           <ul className="mt-2 mb-1 space-y-1 text-xs text-slate-600 bg-amber-50/70 border border-amber-100 rounded-lg p-2.5 list-disc list-inside">
@@ -126,11 +132,12 @@ export function NotificationLogViewer({ apiEndpoint }: Props) {
             ))}
           </ul>
         )}
-        {(details.targetDatesText || details.currentHour !== undefined) && (
+        {(details.targetDatesText || details.currentHour !== undefined || details.catchUpFromMissedHour) && (
            <p className="mb-1 text-[13px] text-slate-500 mt-2 p-2 bg-slate-50 rounded-lg">
              系統診斷變數：
              {details.targetDatesText && <span className="block mt-1">目標配送日 - {details.targetDatesText}</span>}
              {details.currentHour !== undefined && <span className="block">當前時段 - {details.currentHour} 點</span>}
+             {details.catchUpFromMissedHour && <span className="block text-indigo-600 font-medium">觸發排程漂移自動補發（原定整點未執行）</span>}
            </p>
         )}
       </div>

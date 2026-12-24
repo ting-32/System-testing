@@ -7,13 +7,30 @@ import { SchedulePage } from '../../pages/SchedulePage';
 import { FinancePage } from '../../pages/FinancePage';
 import { WorkPage } from '../../pages/WorkPage';
 import { OrderDispatchPage } from '../../pages/OrderDispatchPage';
+import { ShieldAlert } from 'lucide-react';
+import { usePermission } from '../../hooks/usePermission';
 
 interface ViewManagerProps {
   activeTab: string;
-  [key: string]: any; // Accept loosely typed props for simplicity in refactoring, or strictly type it based on App.tsx usage.
+  [key: string]: any;
 }
 
+const PermissionDeniedCard: React.FC<{ label: string }> = ({ label }) => (
+  <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-3 shadow-xs my-6">
+    <div className="w-12 h-12 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+      <ShieldAlert className="w-6 h-6" />
+    </div>
+    <h3 className="text-base font-bold text-slate-800">無存取權限</h3>
+    <p className="text-xs text-slate-500">您目前的職位角色未開放「{label}」存取權限，如需協助請聯繫管理員。</p>
+  </div>
+);
+
 export function ViewManager({ activeTab, ...props }: ViewManagerProps) {
+  const { can, canAny } = usePermission();
+  const canViewCustomers = canAny(['manage_customers', 'delete_customer', 'view_all_orders']);
+  const canViewProducts = canAny(['manage_products', 'delete_product', 'view_all_orders']);
+  const canViewFinance = can('view_finance');
+
   return (
     <AnimatePresence mode="popLayout">
       {activeTab === 'orders' && (
@@ -38,7 +55,7 @@ export function ViewManager({ activeTab, ...props }: ViewManagerProps) {
           transition={{ duration: 0.2 }}
           className="space-y-6 relative"
         >
-          <CustomersPage {...props as any} />
+          {canViewCustomers ? <CustomersPage {...props as any} /> : <PermissionDeniedCard label="客戶資料管理" />}
         </motion.div>
       )}
 
@@ -51,7 +68,7 @@ export function ViewManager({ activeTab, ...props }: ViewManagerProps) {
           transition={{ duration: 0.2 }}
           className="space-y-6 relative"
         >
-          <ProductsPage {...props as any} />
+          {canViewProducts ? <ProductsPage {...props as any} /> : <PermissionDeniedCard label="品項資料管理" />}
         </motion.div>
       )}
 
@@ -77,7 +94,7 @@ export function ViewManager({ activeTab, ...props }: ViewManagerProps) {
           transition={{ duration: 0.2 }}
           className="space-y-6 relative"
         >
-          <FinancePage {...props as any} />
+          {canViewFinance ? <FinancePage {...props as any} /> : <PermissionDeniedCard label="財務與帳務報表" />}
         </motion.div>
       )}
 

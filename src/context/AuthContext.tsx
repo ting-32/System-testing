@@ -48,14 +48,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const savedUser = localStorage.getItem('APP_USER');
       if (savedUser) return JSON.parse(savedUser);
       
-      // 相容舊版個別 key
-      const legacyRole = (localStorage.getItem('APP_USER_ROLE') || 'admin') as UserRole;
-      const legacyId = localStorage.getItem('APP_USER_ID') || 'admin';
-      const legacyName = localStorage.getItem('APP_USER_NAME') || '系統管理員';
-      if (localStorage.getItem('APP_USER_ROLE') || localStorage.getItem('APP_SESSION_TOKEN') || localStorage.getItem('nm_auth_status')) {
+      // 相容舊版個別 key（安全預設為最低權限 staff，絕不預設為 admin）
+      const rawLegacyRole = localStorage.getItem('APP_USER_ROLE') || 'staff';
+      const legacyRole = (['admin', 'manager', 'staff'].includes(rawLegacyRole) ? rawLegacyRole : 'staff') as UserRole;
+      const legacyId = localStorage.getItem('APP_USER_ID') || '';
+      const legacyName = localStorage.getItem('APP_USER_NAME') || '系統使用者';
+      if (localStorage.getItem('APP_USER_ROLE') && (localStorage.getItem('APP_TOKEN') || localStorage.getItem('APP_SESSION_TOKEN'))) {
         return {
-          userId: legacyId,
-          username: legacyId,
+          userId: legacyId || 'staff',
+          username: legacyId || 'staff',
           name: legacyName,
           role: legacyRole
         };
@@ -238,6 +239,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         localStorage.setItem('APP_SESSION_TOKEN', res.token);
         localStorage.setItem('nm_auth_status', 'unlocked');
 
+        // 同步伺服器權限矩陣至本地，避免多裝置設定脫鉤
+        if (res.permissionMatrix && typeof res.permissionMatrix === 'object') {
+          localStorage.setItem('APP_ROLE_PERMISSIONS', JSON.stringify(res.permissionMatrix));
+          window.dispatchEvent(new Event('app-permissions-updated'));
+        }
+
         // 廣播登入變更事件
         window.dispatchEvent(new Event('app-auth-changed'));
 
@@ -251,6 +258,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     },
     [apiFetch]
   );
+
+  // 6. 啟動或切換帳號時自動從伺服器同步最新權限矩陣
+  useEffect(() => {
+    if (!token) return;
+    let cancelled = false;
+    apiFetch('getPermissionMatrix').then((res) => {
+      if (cancelled) return;
+      const serverMatrix = res?.matrix || res?.data?.matrix;
+      if (res?.success && serverMatrix && typeof serverMatrix === 'object') {
+        localStorage.setItem('APP_ROLE_PERMISSIONS', JSON.stringify(serverMatrix));
+        window.dispatchEvent(new Event('app-permissions-updated'));
+      }
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [token, apiFetch]);
 
   const value: AuthContextType = {
     user,

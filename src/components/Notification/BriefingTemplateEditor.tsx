@@ -1195,6 +1195,9 @@ export const BriefingTemplateEditor: React.FC<Props> = ({ briefing, onChange, cu
               保留並顯示「⭕ 今日無單」
             </button>
           </div>
+          <p className="text-[11px] text-slate-400 mt-1.5">
+            註：此設定用於「當日有出貨時」如何呈現名單內其他無單店家；若當日有效訂單總數為 0 筆，系統將不發送 LINE 推播並自動記錄於「執行日誌」。
+          </p>
         </div>
       </div>
     </div>

@@ -6,36 +6,130 @@ const SS = SpreadsheetApp.getActiveSpreadsheet();
 let cachedTimeZone = null;
 
 // ==========================================
-// 🛡️ RBAC 職位權限矩陣定義 (易於日後增刪維護)
+// 🛡️ RBAC 職位權限矩陣定義 (前後端統一採用 snake_case，相容舊版 camelCase 別名)
 // ==========================================
-const PERMISSIONS = {
-  admin: {
-    canViewAllOrders: true,
-    canAssignOrders: true,
-    canUpdateAnyOrderStatus: true,
-    canDeleteOrders: true,
-    canEditOrderContent: true
-  },
-  manager: {
-    canViewAllOrders: true,
-    canAssignOrders: true,
-    canUpdateAnyOrderStatus: true,
-    canDeleteOrders: false,
-    canEditOrderContent: true
-  },
-  staff: {
-    canViewAllOrders: false,        // 嚴格限制：只能讀取 assigned_to === 自己的單
-    canAssignOrders: false,         // 無權指派
-    canUpdateAnyOrderStatus: false, // 只能更新 assigned_to === 自己的單
-    canDeleteOrders: false,
-    canEditOrderContent: false
-  }
+const RBAC_VALID_ROLES = ['admin', 'manager', 'staff'];
+
+const RBAC_PERMISSION_ALIASES = {
+  canViewAllOrders: 'view_all_orders',
+  canCreateOrders: 'create_order',
+  canEditOrderContent: 'edit_order',
+  canAssignOrders: 'assign_order',
+  canUpdateAnyOrderStatus: 'update_any_status',
+  canUpdateOwnOrderStatus: 'update_own_status',
+  canDeleteOrders: 'delete_order'
 };
 
+const RBAC_LOCKED_ADMIN_PERMS = [
+  'view_all_orders',
+  'assign_order',
+  'edit_order',
+  'manage_settings',
+  'manage_users'
+];
+
+const RBAC_ALL_PERMISSIONS = [
+  'view_all_orders',
+  'create_order',
+  'edit_order',
+  'assign_order',
+  'update_any_status',
+  'update_own_status',
+  'delete_order',
+  'manage_customers',
+  'delete_customer',
+  'manage_products',
+  'delete_product',
+  'manage_trips',
+  'view_finance',
+  'batch_payment_status',
+  'manage_notifications',
+  'view_system_logs',
+  'manage_settings',
+  'manage_users'
+];
+
+const PERMISSIONS = {
+  admin: RBAC_ALL_PERMISSIONS.slice(),
+  manager: [
+    'view_all_orders',
+    'create_order',
+    'edit_order',
+    'assign_order',
+    'update_any_status',
+    'update_own_status',
+    'manage_customers',
+    'manage_products',
+    'manage_trips',
+    'view_finance',
+    'batch_payment_status',
+    'manage_notifications',
+    'view_system_logs'
+  ],
+  staff: [
+    'update_own_status'
+  ]
+};
+
+let _cachedRoleMatrix = null;
+
+function normalizePermKey_(permKey) {
+  const k = String(permKey || '').trim();
+  return RBAC_PERMISSION_ALIASES[k] || k;
+}
+
+function getEffectiveRoleMatrix_() {
+  if (_cachedRoleMatrix) return _cachedRoleMatrix;
+  const result = {
+    admin: PERMISSIONS.admin.slice(),
+    manager: PERMISSIONS.manager.slice(),
+    staff: PERMISSIONS.staff.slice()
+  };
+  try {
+    const raw = PropertiesService.getScriptProperties().getProperty("APP_ROLE_PERMISSIONS");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        RBAC_VALID_ROLES.forEach(r => {
+          const val = parsed[r];
+          if (Array.isArray(val)) {
+            const normalized = val
+              .map(normalizePermKey_)
+              .filter(k => RBAC_ALL_PERMISSIONS.includes(k));
+            result[r] = Array.from(new Set(normalized));
+          } else if (val && typeof val === 'object') {
+            const normalized = Object.keys(val)
+              .filter(k => !!val[k])
+              .map(normalizePermKey_)
+              .filter(k => RBAC_ALL_PERMISSIONS.includes(k));
+            result[r] = Array.from(new Set(normalized));
+          }
+        });
+      }
+    }
+  } catch (e) {
+    console.warn("getEffectiveRoleMatrix_ parse error:", e);
+  }
+  // 核心防呆：確保管理員永遠保有系統復原所需的關鍵權限
+  RBAC_LOCKED_ADMIN_PERMS.forEach(p => {
+    if (!result.admin.includes(p)) result.admin.push(p);
+  });
+  _cachedRoleMatrix = result;
+  return result;
+}
+
 function hasPermission(role, permKey) {
-  const normRole = String(role || 'staff').trim().toLowerCase();
-  const perms = PERMISSIONS[normRole] || PERMISSIONS.staff;
-  return !!perms[permKey];
+  const normRole = String(role || '').trim().toLowerCase();
+  if (!RBAC_VALID_ROLES.includes(normRole)) return false;
+  const normKey = normalizePermKey_(permKey);
+  if (!RBAC_ALL_PERMISSIONS.includes(normKey)) return false;
+  const matrix = getEffectiveRoleMatrix_();
+  const perms = matrix[normRole] || [];
+  return perms.includes(normKey);
+}
+
+function getPermissionMatrix() {
+  return { success: true, matrix: getEffectiveRoleMatrix_(), lockedAdminPermissions: RBAC_LOCKED_ADMIN_PERMS };
 }
 
 function safeFormatDate(sheetValue, format = "yyyy-MM-dd HH:mm:ss") {
@@ -191,8 +285,14 @@ function doPost(e) {
     const action = params.action;
     let tokenPayload = null;
     
-    // 【核心防護】除了 login / liffLogin / edgeWebhookDispatch 以外的所有操作，全部要驗證 Token
-    if (action !== "login" && action !== "liffLogin" && action !== "edgeWebhookDispatch") {
+    // 【核心防護】除了 login / liffLogin / edgeWebhookDispatch / 外部試算表密鑰補價入口 以外的所有操作，全部要驗證 Token
+    if (
+      action !== "login" &&
+      action !== "liffLogin" &&
+      action !== "edgeWebhookDispatch" &&
+      action !== "backfillMovedOrders" &&
+      action !== "externalBackfillOrders"
+    ) {
       tokenPayload = verifyTokenAndGetPayload(params.token);
       if (!tokenPayload) {
         // 優化：背景 checkUpdates 的過期視為正常 Session 結束，不寫入紅色 SYSTEM_UNAUTHORIZED_ACCESS
@@ -207,37 +307,68 @@ function doPost(e) {
       
       const userRole = String(tokenPayload.role || 'staff').trim().toLowerCase();
 
-      // 🛡️ 1. 基於 PERMISSIONS 權限矩陣的細粒度動作阻擋
-      if (action === "deleteOrder" && !hasPermission(userRole, "canDeleteOrders")) {
-        writeSystemLog("SYSTEM_FORBIDDEN", "越權刪除訂單阻擋", JSON.stringify({ action, employee: tokenPayload.name }));
-        return ContentService.createTextOutput(JSON.stringify({ 
-          success: false, 
-          error: "FORBIDDEN_ACTION: 權限不足，您無權刪除訂單" 
+      // 🛡️ 1. 基於動態 RBAC 權限矩陣 (PropertiesService + 預設) 的統一動作阻擋
+      const actionPermissionMap = {
+        createOrder: "create_order",
+        deleteOrder: "delete_order",
+        batchDeleteOrders: "delete_order",
+        updateOrderContent: "edit_order",
+        assignOrder: "assign_order",
+        batchUpdatePaymentStatus: "batch_payment_status",
+        updateCustomer: "manage_customers",
+        deleteCustomer: "delete_customer",
+        updateProduct: "manage_products",
+        reorderProducts: "manage_products",
+        deleteProduct: "delete_product",
+        saveTrips: "manage_trips",
+        testLineMessage: "manage_notifications",
+        testRule: "manage_notifications",
+        dryRunRule: "manage_notifications",
+        dryRunBriefing: "manage_notifications",
+        sendBriefingNow: "manage_notifications",
+        getNotificationLogs: "manage_notifications",
+        getSystemLogs: "view_system_logs",
+        saveSettings: "manage_settings",
+        setupLineRichMenu: "manage_settings",
+        saveEdgeConfig: "manage_settings",
+        getEdgeConfigStatus: "manage_settings",
+        syncEdgeMirror: "manage_settings",
+        triggerAutoOrders: "manage_settings",
+        syncLineOrders: "manage_settings",
+        backfillMissingOrderPrices: "manage_settings",
+        setupLineOrderSyncTriggers: "manage_settings",
+        saveUser: "manage_users",
+        savePermissionMatrix: "manage_users",
+        generateLineBindCode: "manage_users"
+      };
+
+      const requiredPerm = actionPermissionMap[action];
+      if (requiredPerm && !hasPermission(userRole, requiredPerm)) {
+        writeSystemLog("SYSTEM_FORBIDDEN", "越權操作阻擋", JSON.stringify({
+          action,
+          requiredPerm,
+          role: userRole,
+          employee: tokenPayload.name,
+          userId: tokenPayload.userId
+        }));
+        return ContentService.createTextOutput(JSON.stringify({
+          success: false,
+          error: `FORBIDDEN_ACTION: 權限不足（需要 ${requiredPerm} 權限）`
         })).setMimeType(ContentService.MimeType.JSON);
       }
 
-      if (action === "updateOrderContent" && !hasPermission(userRole, "canEditOrderContent")) {
-        writeSystemLog("SYSTEM_FORBIDDEN", "越權修改訂單內容阻擋", JSON.stringify({ action, employee: tokenPayload.name }));
-        return ContentService.createTextOutput(JSON.stringify({ 
-          success: false, 
-          error: "FORBIDDEN_ACTION: 權限不足，您無權修改訂單內容" 
-        })).setMimeType(ContentService.MimeType.JSON);
-      }
-
-      if (action === "assignOrder" && !hasPermission(userRole, "canAssignOrders")) {
-        writeSystemLog("SYSTEM_FORBIDDEN", "越權派工指派阻擋", JSON.stringify({ action, employee: tokenPayload.name }));
-        return ContentService.createTextOutput(JSON.stringify({ 
-          success: false, 
-          error: "FORBIDDEN_ACTION: 權限不足，您無權執行派工指派" 
-        })).setMimeType(ContentService.MimeType.JSON);
-      }
-
-      const adminOnlyActions = ["saveSettings", "deleteCustomer", "deleteProduct", "changePassword", "getSystemLogs", "setupLineRichMenu", "saveEdgeConfig", "getEdgeConfigStatus", "syncEdgeMirror"];
-      if (userRole === "staff" && adminOnlyActions.includes(action)) {
-        writeSystemLog("SYSTEM_FORBIDDEN", "越權管理員操作阻擋", JSON.stringify({ action: action, employee: tokenPayload.name }));
-        return ContentService.createTextOutput(JSON.stringify({ 
-          success: false, 
-          error: "FORBIDDEN_ACTION: 僅限管理員執行此項操作" 
+      // 最高安全敏感動作：不論矩陣如何設定，僅限 admin 執行
+      const strictAdminActions = ["changePassword", "saveUser", "savePermissionMatrix", "generateLineBindCode"];
+      if (strictAdminActions.includes(action) && userRole !== "admin") {
+        writeSystemLog("SYSTEM_FORBIDDEN", "越權最高管理員操作阻擋", JSON.stringify({
+          action,
+          role: userRole,
+          employee: tokenPayload.name,
+          userId: tokenPayload.userId
+        }));
+        return ContentService.createTextOutput(JSON.stringify({
+          success: false,
+          error: "FORBIDDEN_ACTION: 僅限最高管理員執行此項操作"
         })).setMimeType(ContentService.MimeType.JSON);
       }
     }
@@ -326,8 +457,14 @@ function doPost(e) {
       case "saveUser":
         result = handleSaveUser(params.data || params, tokenPayload);
         break;
+      case "getPermissionMatrix":
+        result = getPermissionMatrix();
+        break;
       case "savePermissionMatrix":
         result = handleSavePermissionMatrix(params.data || params, tokenPayload);
+        break;
+      case "generateLineBindCode":
+        result = handleGenerateLineBindCode(params.data || params, tokenPayload);
         break;
       case "sendStaffDispatchNotification":
         result = handleSendStaffDispatchNotification(params.data || params, tokenPayload);
@@ -447,7 +584,7 @@ function doPost(e) {
         result = checkUpdates(params.data, tokenPayload);
         break;
       case "getOrder":
-        result = getOrder(params.data);
+        result = getOrder(params.data, tokenPayload);
         break;
       case "saveTrips":
         result = saveTrips(params.data);
@@ -517,12 +654,24 @@ function doPost(e) {
         }));
         break;
       case "backfillMissingOrderPrices":
-        result = backfillMissingOrderPrices();
+        result = backfillMissingOrderPrices(params.data || {});
         writeSystemLog("BACKFILL_ORDER_PRICES", "補齊訂單單價小計", JSON.stringify({
           operator: tokenPayload ? tokenPayload.name : '管理員',
           result: result
         }));
         break;
+      case "backfillMovedOrders":
+      case "externalBackfillOrders":
+        result = handleExternalBackfillOrders(params);
+        break;
+      case "setupLineOrderSyncTriggers": {
+        result = setupLineOrderSyncTriggers();
+        writeSystemLog("SYNC_LINE_ORDERS", "設定 LINE 搬移自動補價排程", JSON.stringify({
+          operator: tokenPayload ? tokenPayload.name : '管理員',
+          result: result
+        }));
+        break;
+      }
       default:
         throw new Error("Unknown action: " + action);
     }
@@ -535,7 +684,7 @@ function doPost(e) {
     const mutationActions = [
       "changePassword", "createOrder", "updateOrderContent", "updateOrderStatus",
       "batchUpdateOrders", "batchUpdatePaymentStatus", "deleteOrder", "batchDeleteOrders",
-      "assignOrder", "saveUser", "bindLiffAccount",
+      "assignOrder", "saveUser", "bindLiffAccount", "savePermissionMatrix",
       "reorderProducts", "updateCustomer", "deleteCustomer", 
       "updateProduct", "deleteProduct", "saveTrips", "saveSettings",
       "triggerAutoOrders"
@@ -546,7 +695,9 @@ function doPost(e) {
 
     const unneededNotifyActions = [
       "login", "liffLogin", "edgeWebhookDispatch", "saveEdgeConfig", "getEdgeConfigStatus", "syncEdgeMirror",
-      "checkUpdates", "getOrder", "testLineMessage", "dryRunRule", "getNotificationLogs", "getSystemLogs"
+      "backfillMissingOrderPrices", "backfillMovedOrders", "externalBackfillOrders", "setupLineOrderSyncTriggers",
+      "checkUpdates", "getOrder", "testLineMessage", "dryRunRule", "getNotificationLogs", "getSystemLogs",
+      "getPermissionMatrix", "generateLineBindCode"
     ];
     if (!unneededNotifyActions.includes(action)) {
       SpreadsheetApp.flush(); // 先強制寫入 Sheets 再觸發 Firebase 推播，避免前端搶先抓到舊快照
@@ -611,7 +762,7 @@ function checkUpdates(data, currentUser = null) {
   return { globalLastUpdated: lastGlobalTs || 0 };
 }
 
-function getOrder(data) {
+function getOrder(data, currentUser = null) {
   const orderId = data.id;
   if (!orderId) throw new Error("Missing order ID");
   
@@ -635,6 +786,22 @@ function getOrder(data) {
   if (orderRows.length === 0) return null;
   
   const firstRow = orderRows[0];
+
+  // 🛡️ 權限遮蔽：無 view_all_orders 權限時，僅允許讀取指派給自己的訂單
+  if (currentUser) {
+    const userRole = String(currentUser.role || 'staff').trim().toLowerCase();
+    if (!hasPermission(userRole, "view_all_orders")) {
+      const myId = String(currentUser.userId || currentUser.dId || '').trim();
+      const myName = String(currentUser.name || '').trim();
+      const aId = String(firstRow.assigned_to || firstRow.assignedTo || firstRow["指派人員ID"] || '').trim();
+      const aName = String(firstRow.assigned_name || firstRow.assignedName || firstRow["指派人員姓名"] || '').trim();
+      const isMine = (myId && aId === myId) || (myName && (aName === myName || aId === myName));
+      if (!isMine) {
+        throw new Error("FORBIDDEN_ACTION: 權限不足，您無權查閱非指派給您的訂單");
+      }
+    }
+  }
+
   const order = {
     id: firstRow.ID || firstRow.id || firstRow["Order ID"] || firstRow.訂單ID,
     createdAt: firstRow.CreatedAt || firstRow.createdAt || firstRow.建立時間,
@@ -647,6 +814,8 @@ function getOrder(data) {
     lastUpdated: parseLastUpdated(firstRow.LastUpdated),
     version: Number(firstRow.Version || 0),
     trip: firstRow.Trip || firstRow.trip || firstRow.趟次 || '',
+    assignedTo: firstRow.assigned_to || firstRow.assignedTo || firstRow["指派人員ID"] || '',
+    assignedName: firstRow.assigned_name || firstRow.assignedName || firstRow["指派人員姓名"] || '',
     items: orderRows.map(r => ({
       productId: r.ProductName || r.productName || r.品項,
       quantity: r.Quantity || r.quantity || r.數量,
@@ -664,9 +833,9 @@ function login(data) {
   const inputPassword = String(data.password || "").trim();
   const cache = CacheService.getScriptCache();
 
-  // 1. 優先檢查 Users 表 (帳密 + 鹽值雜湊驗證，支援中英文欄位)
+  // 1. 優先檢查 Users 表（必須提供帳號或工號，避免空白帳號暴力比對所有員工）
   const usersSheet = SS.getSheetByName("Users") || SS.getSheetByName("USERS") || SS.getSheetByName("使用者");
-  if (usersSheet && usersSheet.getLastRow() > 1) {
+  if (inputUsername && usersSheet && usersSheet.getLastRow() > 1) {
     const values = usersSheet.getDataRange().getValues();
     const headers = values[0];
     const idIdx = findHeaderIndex(headers, ["user_id", "userid", "id", "使用者id", "工號", "編號", "代號"]);
@@ -676,44 +845,41 @@ function login(data) {
     const roleIdx = findHeaderIndex(headers, ["role", "職位", "角色", "職務", "職級", "職位角色"]);
     const statusIdx = findHeaderIndex(headers, ["status", "狀態", "帳號狀態", "啟用狀態"]);
     const nameIdx = findHeaderIndex(headers, ["name", "display_name", "displayname", "姓名", "顯示姓名", "同仁姓名", "員工姓名"]);
+    const tvIdx = findHeaderIndex(headers, ["token_version", "tokenversion", "憑證版本"]);
+    let lastActiveIdx = findHeaderIndex(headers, ["last_active", "lastactive", "最後上線", "最後登入"]);
 
-    if (hashIdx !== -1 && (userIdx !== -1 || idIdx !== -1 || nameIdx !== -1)) {
+    if (hashIdx !== -1 && (userIdx !== -1 || idIdx !== -1)) {
+      const normInput = inputUsername.toLowerCase();
       for (let i = 1; i < values.length; i++) {
         const row = values[i];
         const rowId = idIdx !== -1 ? String(row[idIdx] || '').trim() : '';
         const rowUsername = userIdx !== -1 ? String(row[userIdx] || '').trim() : '';
         const rowName = nameIdx !== -1 ? String(row[nameIdx] || '').trim() : '';
-        
-        // 寬容且精準比對：帳號、工號、顯示名稱任一吻合均可；若未輸入帳號（例如司機快捷 PIN）則比對密碼
-        const normInput = inputUsername.toLowerCase();
-        const matchUser = !inputUsername || 
+
+        // 精準比對帳號或工號，避免同名誤登
+        const matchUser =
           (rowUsername && rowUsername.toLowerCase() === normInput) ||
-          (rowId && rowId.toLowerCase() === normInput) ||
-          (rowName && rowName.toLowerCase() === normInput);
+          (rowId && rowId.toLowerCase() === normInput);
 
         if (matchUser) {
           const salt = saltIdx !== -1 ? String(row[saltIdx] || '').trim() : '';
           const expectedHash = String(row[hashIdx] || '').trim();
-          
-          // 支援三種情況：
-          // 1. 鹽值雜湊 (SHA-256 with salt)
-          // 2. 明文密碼 (例如管理員在試算表直接手動輸入 123456)
-          // 3. 無鹽雜湊 (SHA-256 without salt)
           const computedHash = salt ? hashPassword(inputPassword, salt) : '';
           const computedNoSalt = hashPassword(inputPassword, '');
-          
+
           const isPasswordValid = (computedHash && computedHash === expectedHash) ||
                                   (expectedHash === inputPassword) ||
                                   (computedNoSalt === expectedHash);
 
           if (expectedHash && isPasswordValid) {
             const status = statusIdx !== -1 ? String(row[statusIdx] || '').trim().toUpperCase() : 'ACTIVE';
-            if (status !== 'ACTIVE' && status !== 'TRUE' && status !== '') {
-              return { success: false, error: "此帳號已被停用，請聯絡管理員" };
+            if (status === 'DISABLED' || status === 'FALSE' || status === 'DELETED') {
+              writeSystemLog("SYSTEM_LOGIN_BLOCKED", "已停用帳號嘗試登入", JSON.stringify({ userId: rowId || rowUsername, deviceId: dId }));
+              return { success: false, error: "此帳號已被停用或刪除，請聯絡管理員" };
             }
 
-            // 若原本是明文，自動升級為加鹽雜湊以保障安全性
-            if (expectedHash === inputPassword && saltIdx !== -1) {
+            // 若原本是明文或無鹽雜湊，自動升級為加鹽雜湊
+            if ((expectedHash === inputPassword || (!salt && computedNoSalt === expectedHash)) && saltIdx !== -1) {
               try {
                 const autoSalt = Utilities.getUuid().substring(0, 8);
                 const autoHash = hashPassword(inputPassword, autoSalt);
@@ -722,18 +888,37 @@ function login(data) {
               } catch(e) {}
             }
 
+            // 記錄最後登入時間
+            try {
+              if (lastActiveIdx === -1) {
+                lastActiveIdx = usersSheet.getLastColumn();
+                usersSheet.getRange(1, lastActiveIdx + 1).setValue("last_active");
+              }
+              usersSheet.getRange(i + 1, lastActiveIdx + 1).setValue(safeFormatDate(new Date(), "yyyy-MM-dd HH:mm:ss"));
+            } catch (e) {}
+
             const failKey = "LOGIN_FAIL_" + encodeURIComponent(dId.slice(0, 60));
             cache.remove(failKey);
 
             const userId = rowId || rowUsername || `U${i}`;
-            const role = roleIdx !== -1 && String(row[roleIdx] || '').trim() ? String(row[roleIdx]).trim().toLowerCase() : 'staff';
+            const rawRole = roleIdx !== -1 && String(row[roleIdx] || '').trim() ? String(row[roleIdx]).trim().toLowerCase() : 'staff';
+            const role = RBAC_VALID_ROLES.includes(rawRole) ? rawRole : 'staff';
             const name = rowName || rowUsername || rowId || '員工';
             const finalUsername = rowUsername || rowId || name;
+            const tv = tvIdx !== -1 ? Number(row[tvIdx] || 1) : 1;
 
-            const payload = { userId, username: finalUsername, name, role, dId };
+            const payload = { userId, username: finalUsername, name, role, dId, tv };
             const token = generateToken(payload);
             writeSystemLog("SYSTEM_LOGIN_SUCCESS", "Users表登入", JSON.stringify({ userId, username: finalUsername, role, name, deviceId: dId }));
-            return { success: true, token, user: payload, role, name, userId };
+            return {
+              success: true,
+              token,
+              user: payload,
+              role,
+              name,
+              userId,
+              permissionMatrix: getEffectiveRoleMatrix_()
+            };
           }
         }
       }
@@ -763,18 +948,20 @@ function login(data) {
     cache.remove(failKey); // 驗證成功，清除該裝置的失敗紀錄
 
     if (matchedUser) {
-      const role = matchedUser.Role || "staff";
+      const rawRole = String(matchedUser.Role || "staff").trim().toLowerCase();
+      const role = RBAC_VALID_ROLES.includes(rawRole) ? rawRole : "staff";
       const name = matchedUser.Name || "員工";
       const userId = matchedUser.ID || matchedUser.id || ('U_' + name);
-      const payload = { userId, username: name, name, role, dId };
+      const payload = { userId, username: name, name, role, dId, tv: 1 };
       const token = generateToken(payload);
       writeSystemLog("SYSTEM_LOGIN_SUCCESS", "員工登入", JSON.stringify({ name: name, role: role, deviceId: dId, userAgent: uAgent }));
-      return { success: true, token: token, user: payload, role: role, name: name, userId };
+      return { success: true, token: token, user: payload, role: role, name: name, userId, permissionMatrix: getEffectiveRoleMatrix_() };
     } else {
-      const payload = { userId: "admin", username: "admin", name: "系統管理員", role: "admin", dId };
+      const adminTv = Number(PropertiesService.getScriptProperties().getProperty("ADMIN_TOKEN_VERSION") || 1);
+      const payload = { userId: "admin", username: "admin", name: "系統管理員", role: "admin", dId, tv: adminTv };
       const token = generateToken(payload);
       writeSystemLog("SYSTEM_LOGIN_SUCCESS", "系統管理員登入", JSON.stringify({ deviceId: dId, userAgent: uAgent }));
-      return { success: true, token: token, user: payload, role: "admin", name: "系統管理員", userId: "admin" };
+      return { success: true, token: token, user: payload, role: "admin", name: "系統管理員", userId: "admin", permissionMatrix: getEffectiveRoleMatrix_() };
     }
   }
 
@@ -898,12 +1085,18 @@ function liffLogin(data) {
   }
 
   const dId = String((data && data.deviceId) || "LIFF_WEBVIEW").trim();
+  const authStateMap = getUsersAuthStateMap_();
+  const liveUser = authStateMap[String(lineUser.userId || '').trim().toLowerCase()];
+  if (liveUser && (liveUser.status === 'DISABLED' || liveUser.status === 'FALSE' || liveUser.status === 'DELETED')) {
+    return { success: false, error: "此帳號已被停用，請聯絡管理員" };
+  }
   const payload = {
     userId: lineUser.userId,
     username: lineUser.username || lineUser.userId,
-    name: lineUser.name || verified.displayName || lineUser.userId,
-    role: lineUser.role || 'staff',
-    dId: dId
+    name: (liveUser && liveUser.name) || lineUser.name || verified.displayName || lineUser.userId,
+    role: (liveUser && liveUser.role) || lineUser.role || 'staff',
+    dId: dId,
+    tv: (liveUser && liveUser.tv) || 1
   };
   const token = generateToken(payload);
   writeSystemLog("SYSTEM_LIFF_LOGIN", "LIFF 自動登入", JSON.stringify({
@@ -918,7 +1111,8 @@ function liffLogin(data) {
     user: payload,
     role: payload.role,
     name: payload.name,
-    userId: payload.userId
+    userId: payload.userId,
+    permissionMatrix: getEffectiveRoleMatrix_()
   };
 }
 
@@ -933,7 +1127,7 @@ function handleBindLiffAccount(data, tokenPayload) {
   if (!verified.success || !verified.lineUserId) {
     return { success: false, error: verified.error || "無法驗證 LINE 身分" };
   }
-  const bindRes = handleLineSelfBind(verified.lineUserId, tokenPayload.userId);
+  const bindRes = handleLineSelfBind(verified.lineUserId, tokenPayload.userId, { skipCodeCheck: true, actor: tokenPayload });
   if (bindRes && bindRes.success) {
     writeSystemLog("LINE_SELF_BIND_LIFF", tokenPayload.name || tokenPayload.userId, JSON.stringify({
       userId: tokenPayload.userId,
@@ -976,9 +1170,19 @@ function changePassword(data) {
   
   // Write new password as explicit text
   const newPwd = String(data.newPassword).trim();
+  if (newPwd.length < 4) {
+    return false;
+  }
   sheet.getRange("B1").setNumberFormat("@").setValue(newPwd);
+
+  // 遞增管理員 Token 版本號，立即撤銷舊密碼簽發的所有 admin Session
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const curTv = Number(props.getProperty("ADMIN_TOKEN_VERSION") || 1);
+    props.setProperty("ADMIN_TOKEN_VERSION", String(curTv + 1));
+  } catch (e) {}
   
-  // 👉 核心修改：寫入高層級安全日誌
+  // 寫入高層級安全日誌
   writeSystemLog(
     "UPDATE_SECURITY_PASSWORD", 
     "核心安全設定", 
@@ -1205,11 +1409,16 @@ function getData(startDateStr, since = 0, currentUser = null) {
     if (rawDate instanceof Date) {
       finalDateStr = Utilities.formatDate(rawDate, cachedTimeZone, "yyyy-MM-dd");
     } else if (rawDate) {
-      finalDateStr = String(rawDate).replace(/\s+/g, '').split('T')[0];
-      finalDateStr = finalDateStr
-        .replace(/\//g, '-')
-        .replace(/-0?/g, '-')
-        .replace(/-(\d)(?!\d)/g, '-0$1'); // 確保 YYYY-MM-DD 格式
+      finalDateStr = String(rawDate).replace(/\s+/g, '').split('T')[0].replace(/\./g, '-').replace(/\//g, '-');
+      if (/^\d{1,2}-\d{1,2}$/.test(finalDateStr)) {
+        const currentYear = Utilities.formatDate(new Date(), cachedTimeZone, "yyyy");
+        const mdParts = finalDateStr.split('-');
+        finalDateStr = `${currentYear}-${mdParts[0].padStart(2, '0')}-${mdParts[1].padStart(2, '0')}`;
+      } else {
+        finalDateStr = finalDateStr
+          .replace(/-0?/g, '-')
+          .replace(/-(\d)(?!\d)/g, '-0$1'); // 確保 YYYY-MM-DD 格式
+      }
     }
 
     return {
@@ -1701,26 +1910,83 @@ function createOrder(orderData) {
 
     const timestamp = Utilities.formatDate(new Date(), SS.getSpreadsheetTimeZone(), "yyyy/MM/dd HH:mm:ss");
     const lastUpdatedTs = String(new Date().getTime()); // Unix timestamp for robust syncing
-    
+    const custNameTrimmed = String(orderData.customerName || "").trim();
+
+    let prodMap = null;
+    let custInfo = null;
+    const needsFallbackLookup = !String(orderData.deliveryTime || "").trim() || (orderData.items || []).some(item => {
+      const hasPrice = item.unitPrice !== undefined && item.unitPrice !== null && item.unitPrice !== "" && !isNaN(Number(item.unitPrice));
+      const hasOrderPrice = orderData.unitPrice !== undefined && orderData.unitPrice !== null && orderData.unitPrice !== "" && !isNaN(Number(orderData.unitPrice));
+      const hasSubtotal = item.subtotal !== undefined && item.subtotal !== null && item.subtotal !== "" && !isNaN(Number(item.subtotal));
+      return !(hasPrice || hasOrderPrice) || !hasSubtotal;
+    });
+    if (needsFallbackLookup && custNameTrimmed) {
+      const allSheets = SS.getSheets();
+      prodMap = buildGlobalProductMap(allSheets);
+      const custMap = buildFullCustomerMap(allSheets);
+      custInfo = custMap[custNameTrimmed.toLowerCase()] || custMap[custNameTrimmed] || null;
+    }
+
+    const resolvedDeliveryTime = String(orderData.deliveryTime || "").trim() || (custInfo && custInfo.deliveryTime) || "";
+
     const rows = orderData.items.map(item => {
       const row = new Array(maxCol).fill("");
+      const qtyNum = (item.quantity !== undefined && item.quantity !== null && item.quantity !== "" && !isNaN(Number(item.quantity)))
+        ? Number(item.quantity)
+        : 0;
+      const itemUnit = item.unit || "斤";
+      let resolvedUnitPrice =
+        (item.unitPrice !== undefined && item.unitPrice !== null && item.unitPrice !== "" && !isNaN(Number(item.unitPrice)))
+          ? Number(item.unitPrice)
+          : (orderData.unitPrice !== undefined && orderData.unitPrice !== null && orderData.unitPrice !== "" && !isNaN(Number(orderData.unitPrice))
+              ? Number(orderData.unitPrice)
+              : "");
+
+      if (resolvedUnitPrice === "" && custNameTrimmed) {
+        if (!prodMap) {
+          const allSheets = SS.getSheets();
+          prodMap = buildGlobalProductMap(allSheets);
+          const custMap = buildFullCustomerMap(allSheets);
+          custInfo = custMap[custNameTrimmed.toLowerCase()] || custMap[custNameTrimmed] || null;
+        }
+        const autoPrice = resolveItemPriceForCustomer(custInfo, item, prodMap, item.productName || item.productId);
+        if (autoPrice !== "" && typeof autoPrice === "number") {
+          resolvedUnitPrice = autoPrice;
+        }
+      }
+
+      let resolvedSubtotal =
+        (item.subtotal !== undefined && item.subtotal !== null && item.subtotal !== "" && !isNaN(Number(item.subtotal)))
+          ? Number(item.subtotal)
+          : (orderData.subtotal !== undefined && orderData.subtotal !== null && orderData.subtotal !== "" && !isNaN(Number(orderData.subtotal))
+              ? Number(orderData.subtotal)
+              : "");
+
+      if (resolvedSubtotal === "") {
+        if (itemUnit === "元") {
+          resolvedSubtotal = qtyNum;
+        } else if (resolvedUnitPrice !== "" && typeof resolvedUnitPrice === "number" && !isNaN(resolvedUnitPrice)) {
+          resolvedSubtotal = Math.round(resolvedUnitPrice * qtyNum * 100) / 100;
+        }
+      }
+
       row[0] = timestamp;
       row[1] = orderData.id;
       row[2] = orderData.customerName;
       row[3] = orderData.deliveryDate;
-      row[4] = orderData.deliveryTime;
+      row[4] = resolvedDeliveryTime;
       row[5] = item.productName || item.productId;
       row[6] = item.quantity;
       row[7] = orderData.note || "";
       row[8] = orderData.status || "PENDING";
       row[9] = orderData.deliveryMethod || "";
-      row[10] = item.unit || "斤";
+      row[10] = itemUnit;
       row[lastUpdatedColIdx] = lastUpdatedTs;
       row[tripColIdx] = orderData.trip || "";
       row[sourceColIdx] = orderData.source || "";
       row[versionColIdx] = 1; // 首次建立 version 為 1
-      row[unitPriceColIdx] = item.unitPrice !== undefined ? item.unitPrice : (orderData.unitPrice !== undefined ? orderData.unitPrice : "");
-      row[subtotalColIdx] = item.subtotal !== undefined ? item.subtotal : (orderData.subtotal !== undefined ? orderData.subtotal : "");
+      row[unitPriceColIdx] = resolvedUnitPrice;
+      row[subtotalColIdx] = resolvedSubtotal;
       return row;
     });
     
@@ -1881,6 +2147,10 @@ function updateOrderContent(orderData) {
 
     // Append new rows
     if (orderData.items && Array.isArray(orderData.items)) {
+      let lazyProdMap = null;
+      let lazyCustInfo = null;
+      let lazyLookupDone = false;
+
       orderData.items.forEach(item => {
         const row = new Array(totalCols).fill("");
         row[0] = timestamp;
@@ -1890,12 +2160,13 @@ function updateOrderContent(orderData) {
         row[4] = orderData.deliveryTime || "";
         const itemProdName = item.productName || item.productId;
         const qtyNum = Number(item.quantity) || 0;
+        const itemUnit = item.unit || "斤";
         row[5] = itemProdName;
         row[6] = qtyNum;
         row[7] = orderData.note || "";
         row[8] = orderData.status || "PENDING";
         row[9] = orderData.deliveryMethod || "";
-        row[10] = item.unit || "斤";
+        row[10] = itemUnit;
         
         row[lastUpdatedColIdx] = newLastUpdatedTs;
         if (headerMap["Trip"] !== undefined) row[headerMap["Trip"]] = orderData.trip || "";
@@ -1903,11 +2174,31 @@ function updateOrderContent(orderData) {
         if (headerMap["assigned_to"] !== undefined && preservedAssignedTo) row[headerMap["assigned_to"]] = preservedAssignedTo;
         if (headerMap["assigned_name"] !== undefined && preservedAssignedName) row[headerMap["assigned_name"]] = preservedAssignedName;
         if (headerMap["dispatch_status"] !== undefined && preservedDispatchStatus) row[headerMap["dispatch_status"]] = preservedDispatchStatus;
-        const resolvedUnitPrice = item.unitPrice !== undefined ? Number(item.unitPrice) : existingItemPricing[String(itemProdName).trim()];
+        let resolvedUnitPrice =
+          (item.unitPrice !== undefined && item.unitPrice !== null && item.unitPrice !== "" && !isNaN(Number(item.unitPrice)))
+            ? Number(item.unitPrice)
+            : existingItemPricing[String(itemProdName).trim()];
+        if ((resolvedUnitPrice === undefined || isNaN(resolvedUnitPrice)) && orderData.customerName) {
+          if (!lazyLookupDone) {
+            const allSheets = SS.getSheets();
+            lazyProdMap = buildGlobalProductMap(allSheets);
+            const cMap = buildFullCustomerMap(allSheets);
+            const cKey = String(orderData.customerName || "").trim();
+            lazyCustInfo = cMap[cKey.toLowerCase()] || cMap[cKey] || null;
+            lazyLookupDone = true;
+          }
+          const autoPrice = resolveItemPriceForCustomer(lazyCustInfo, item, lazyProdMap, itemProdName);
+          if (autoPrice !== "" && typeof autoPrice === "number") {
+            resolvedUnitPrice = autoPrice;
+          }
+        }
         if (headerMap["單價"] !== undefined && resolvedUnitPrice !== undefined && !isNaN(resolvedUnitPrice)) {
           row[headerMap["單價"]] = resolvedUnitPrice;
           if (headerMap["小計"] !== undefined) {
-            row[headerMap["小計"]] = item.subtotal !== undefined ? Number(item.subtotal) : resolvedUnitPrice * qtyNum;
+            row[headerMap["小計"]] =
+              (item.subtotal !== undefined && item.subtotal !== null && item.subtotal !== "" && !isNaN(Number(item.subtotal)))
+                ? Number(item.subtotal)
+                : (itemUnit === "元" ? qtyNum : Math.round(resolvedUnitPrice * qtyNum * 100) / 100);
           }
         }
         row[versionColIdx] = currentVersion + 1; 
@@ -2979,133 +3270,197 @@ function onSpreadsheetEdit(e) {
   notifyFirebase();
 }
 
-// 🔔 專門處理 API 或 LINE 機器人自動寫入的「變更」事件
+// 🔔 專門處理 API、外部試算表搬移或 LINE 機器人寫入的「變更」事件
 function onSpreadsheetChange(e) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) {
+    console.warn("onSpreadsheetChange: 取得鎖逾時，略過本次變更檢查");
+    return;
+  }
   try {
-    const sheets = SpreadsheetApp.getActiveSpreadsheet().getSheets();
-    const currentTs = new Date().getTime();
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const sheets = ss.getSheets();
+    const currentTs = String(new Date().getTime());
     let isUpdated = false;
+    let ordersChanged = false;
 
-    // 建立客戶預設配送時間查詢表 (Customer Time Map)
-    let customerTimeMap = {};
-    const custSheet = sheets.find(s => ["CUSTOMERS", "Customers"].includes(s.getName()));
-    if (custSheet && custSheet.getLastRow() > 1 && custSheet.getLastColumn() > 0) {
-      const cHeaders = custSheet.getRange(1, 1, 1, custSheet.getLastColumn()).getValues()[0];
-      const cNameIdx = cHeaders.findIndex(h => ["Name", "name", "客戶名", "客戶名稱"].includes(String(h).trim()));
-      const cTimeIdx = cHeaders.findIndex(h => ["DeliveryTime", "deliveryTime", "配送時間"].includes(String(h).trim()));
-      if (cNameIdx !== -1 && cTimeIdx !== -1) {
-        const custData = custSheet.getRange(2, 1, custSheet.getLastRow() - 1, custSheet.getLastColumn()).getValues();
-        custData.forEach(row => {
-          const cName = String(row[cNameIdx] || '').trim();
-          const cTime = String(row[cTimeIdx] || '').trim();
-          if (cName && cTime) {
-            customerTimeMap[cName] = cTime;
+    const findTargetSheet = (candidates) => {
+      const exact = sheets.find(s => candidates.includes(s.getName()));
+      if (exact) return exact;
+      const upper = candidates[0].toUpperCase();
+      return sheets.find(s => s.getName().trim().toUpperCase() === upper) || null;
+    };
+
+    const orderSheet = findTargetSheet(["Orders", "ORDERS"]);
+    const custSheet = findTargetSheet(["Customers", "CUSTOMERS"]);
+    const prodSheet = findTargetSheet(["Products", "PRODUCTS"]);
+
+    // 1. 優先處理 Orders：自動確保表頭、補齊配送時間、單價、小計、LastUpdated 與 Version
+    if (orderSheet && orderSheet.getLastRow() > 1 && orderSheet.getLastColumn() > 0) {
+      const headerMap = ensureHeadersBatch(orderSheet, ["LastUpdated", "Trip", "資料來源", "Version", "單價", "小計"]);
+      const lastRow = orderSheet.getLastRow();
+      const lastCol = orderSheet.getLastColumn();
+      const values = orderSheet.getRange(1, 1, lastRow, lastCol).getValues();
+      const headers = values[0].map(h => String(h || '').trim());
+
+      const findCol = (names, fallbackKey) => {
+        const idx = headers.findIndex(h => names.includes(h));
+        if (idx !== -1) return idx;
+        return fallbackKey && headerMap[fallbackKey] !== undefined ? headerMap[fallbackKey] : -1;
+      };
+
+      const custColIdx = findCol(["客戶名", "customerName", "CustomerName", "客戶名稱"]);
+      const timeColIdx = findCol(["配送時間", "deliveryTime", "DeliveryTime"]);
+      const prodColIdx = findCol(["品項", "品項名稱", "ProductName", "productName"]);
+      const qtyColIdx = findCol(["數量", "Quantity", "quantity"]);
+      const unitColIdx = findCol(["單位", "Unit", "unit"]);
+      const statusColIdx = findCol(["狀態", "Status", "status"]);
+      const sourceColIdx = findCol(["資料來源", "Source", "source"], "資料來源");
+      const priceColIdx = findCol(["單價", "UnitPrice", "unitPrice"], "單價");
+      const subtotalColIdx = findCol(["小計", "Subtotal", "subtotal"], "小計");
+      const lastUpdatedColIdx = findCol(["LastUpdated", "lastUpdated"], "LastUpdated");
+      const versionColIdx = findCol(["Version", "version"], "Version");
+
+      let prodMap = null;
+      let fullCustMap = null;
+      const updatedRowNums = [];
+
+      for (let i = 1; i < values.length; i++) {
+        const row = values[i];
+        const rowCust = custColIdx !== -1 ? String(row[custColIdx] || '').trim() : '';
+        const rowProd = prodColIdx !== -1 ? String(row[prodColIdx] || '').trim() : '';
+        if (!rowCust && !rowProd) continue;
+
+        const rowStatus = statusColIdx !== -1 ? String(row[statusColIdx] || '').trim().toUpperCase() : '';
+        if (rowStatus === 'DELETED') continue;
+
+        const rowSource = sourceColIdx !== -1 ? String(row[sourceColIdx] || '').trim() : '';
+        const isLineMovedSource = rowSource.toUpperCase().indexOf('LINE') !== -1;
+
+        let rowModified = false;
+        let onlyTimestampMissing = false;
+
+        const ensureMaps = () => {
+          if (!prodMap) prodMap = buildGlobalProductMap(sheets);
+          if (!fullCustMap) fullCustMap = buildFullCustomerMap(sheets);
+        };
+
+        // 補預設配送時間
+        if (timeColIdx !== -1 && rowCust) {
+          const rowTime = String(row[timeColIdx] || '').trim();
+          if (!rowTime) {
+            ensureMaps();
+            const cInfo = fullCustMap[rowCust.toLowerCase()] || fullCustMap[rowCust] || null;
+            if (cInfo && cInfo.deliveryTime) {
+              row[timeColIdx] = cInfo.deliveryTime;
+              rowModified = true;
+            }
           }
-        });
+        }
+
+        // 補單價與小計
+        if (priceColIdx !== -1 && subtotalColIdx !== -1 && prodColIdx !== -1 && qtyColIdx !== -1 && rowProd && rowCust) {
+          const currentPrice = row[priceColIdx];
+          const currentSubtotal = row[subtotalColIdx];
+          const rawQty = row[qtyColIdx];
+          const rowQty = (rawQty !== "" && rawQty !== null && rawQty !== undefined && !isNaN(Number(rawQty))) ? Number(rawQty) : 1;
+          const rowUnit = unitColIdx !== -1 ? (String(row[unitColIdx] || '').trim() || '斤') : '斤';
+
+          const isPriceBlank = currentPrice === "" || currentPrice === null || currentPrice === undefined;
+          const isLineZeroPrice = isLineMovedSource && !isPriceBlank && !isNaN(Number(currentPrice)) && Number(currentPrice) === 0;
+
+          if (isPriceBlank || isLineZeroPrice) {
+            ensureMaps();
+            const cInfo = fullCustMap[rowCust.toLowerCase()] || fullCustMap[rowCust] || null;
+            const price = resolveItemPriceForCustomer(cInfo, rowProd, prodMap);
+            if (price !== "" && typeof price === 'number' && (!isLineZeroPrice || price > 0)) {
+              row[priceColIdx] = price;
+              row[subtotalColIdx] = (rowUnit === '元') ? rowQty : Math.round(price * rowQty * 100) / 100;
+              rowModified = true;
+            }
+          } else {
+            const isSubBlank = currentSubtotal === "" || currentSubtotal === null || currentSubtotal === undefined;
+            const isLineZeroSub = isLineMovedSource && !isSubBlank && !isNaN(Number(currentSubtotal)) && Number(currentSubtotal) === 0;
+            if ((isSubBlank || isLineZeroSub) && !isNaN(Number(currentPrice))) {
+              const calcSub = (rowUnit === '元') ? rowQty : Math.round(Number(currentPrice) * rowQty * 100) / 100;
+              if (!isLineZeroSub || calcSub > 0) {
+                row[subtotalColIdx] = calcSub;
+                rowModified = true;
+              }
+            }
+          }
+        }
+
+        // 補齊 LastUpdated 與 Version（確保增量同步與版本一致）
+        if (lastUpdatedColIdx !== -1) {
+          if (rowModified || !row[lastUpdatedColIdx]) {
+            if (!rowModified && !row[lastUpdatedColIdx]) {
+              onlyTimestampMissing = true;
+            }
+            row[lastUpdatedColIdx] = currentTs;
+          }
+        }
+        if (versionColIdx !== -1) {
+          const curVer = row[versionColIdx];
+          if (curVer === "" || curVer === null || curVer === undefined) {
+            row[versionColIdx] = 1;
+            if (rowModified || onlyTimestampMissing) onlyTimestampMissing = true;
+          } else if (rowModified) {
+            row[versionColIdx] = (Number(curVer) || 0) + 1;
+          }
+        }
+
+        if (rowModified || onlyTimestampMissing) {
+          updatedRowNums.push(i + 1);
+          if (rowModified) ordersChanged = true;
+        }
+      }
+
+      if (updatedRowNums.length > 0) {
+        flushUpdatedRows_(orderSheet, values, updatedRowNums);
+        isUpdated = true;
       }
     }
 
-    // 巡視這三個需要同步的表單
-    ["ORDERS", "CUSTOMERS", "PRODUCTS"].forEach(sheetName => {
-      const sheet = sheets.find(s => s.getName() === sheetName);
+    // 2. 巡視 Customers / Products 補齊空白 LastUpdated
+    [custSheet, prodSheet].forEach(sheet => {
       if (!sheet) return;
-      
       const lastRow = sheet.getLastRow();
       const lastCol = sheet.getLastColumn();
       if (lastRow <= 1 || lastCol === 0) return;
 
-      const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+      const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(h => String(h || '').trim());
       const lastUpdatedColIdx = headers.indexOf("LastUpdated");
-      
-      // 若為 ORDERS 表，檢查是否有空缺配送時間或空缺單價/小計 (例如由 LINE 搬入或外部 API 寫入)
-      if (sheetName === "ORDERS") {
-        const custColIdx = headers.findIndex(h => ["客戶名", "customerName", "CustomerName", "客戶名稱"].includes(String(h).trim()));
-        const timeColIdx = headers.findIndex(h => ["配送時間", "deliveryTime", "DeliveryTime"].includes(String(h).trim()));
-        const prodColIdx = headers.findIndex(h => ["品項", "品項名稱", "ProductName", "productName"].includes(String(h).trim()));
-        const qtyColIdx = headers.findIndex(h => ["數量", "Quantity", "quantity"].includes(String(h).trim()));
-        const unitColIdx = headers.findIndex(h => ["單位", "Unit", "unit"].includes(String(h).trim()));
-        const priceColIdx = headers.findIndex(h => ["單價", "UnitPrice", "unitPrice"].includes(String(h).trim()));
-        const subtotalColIdx = headers.findIndex(h => ["小計", "Subtotal", "subtotal"].includes(String(h).trim()));
-        
-        if (custColIdx !== -1 && (timeColIdx !== -1 || priceColIdx !== -1)) {
-          const orderValues = sheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
-          let orderModified = false;
-          let prodMap = null;
-          let fullCustMap = null;
+      if (lastUpdatedColIdx === -1) return;
 
-          orderValues.forEach((row) => {
-            const rowCust = String(row[custColIdx] || '').trim();
-            // 補配送時間
-            if (timeColIdx !== -1) {
-              const rowTime = String(row[timeColIdx] || '').trim();
-              if (!rowTime && customerTimeMap[rowCust]) {
-                row[timeColIdx] = customerTimeMap[rowCust];
-                orderModified = true;
-              }
-            }
-
-            // 補單價與小計
-            if (priceColIdx !== -1 && subtotalColIdx !== -1 && prodColIdx !== -1 && qtyColIdx !== -1) {
-              const currentPrice = row[priceColIdx];
-              const currentSubtotal = row[subtotalColIdx];
-              const rowProd = String(row[prodColIdx] || '').trim();
-              const rowQty = Number(row[qtyColIdx]) || 1;
-              const rowUnit = unitColIdx !== -1 ? String(row[unitColIdx] || '').trim() : '斤';
-
-              if ((currentPrice === "" || currentPrice === null || currentPrice === undefined) && rowProd && rowCust) {
-                if (!prodMap) {
-                  prodMap = buildGlobalProductMap(sheets);
-                  fullCustMap = buildFullCustomerMap(sheets);
-                }
-                const cInfo = fullCustMap[rowCust.toLowerCase()] || fullCustMap[rowCust] || null;
-                const price = resolveItemPriceForCustomer(cInfo, rowProd, prodMap);
-                if (price !== "" && typeof price === 'number') {
-                  row[priceColIdx] = price;
-                  row[subtotalColIdx] = (rowUnit === '元') ? rowQty : Math.round(price * rowQty * 100) / 100;
-                  orderModified = true;
-                }
-              } else if ((currentSubtotal === "" || currentSubtotal === null || currentSubtotal === undefined) && currentPrice !== "" && !isNaN(Number(currentPrice))) {
-                row[subtotalColIdx] = (rowUnit === '元') ? rowQty : Math.round(Number(currentPrice) * rowQty * 100) / 100;
-                orderModified = true;
-              }
-            }
-          });
-
-          if (orderModified) {
-            sheet.getRange(2, 1, orderValues.length, lastCol).setValues(orderValues);
-            isUpdated = true;
-          }
+      const lastUpdatedValues = sheet.getRange(2, lastUpdatedColIdx + 1, lastRow - 1, 1).getValues();
+      let modified = false;
+      const newColValues = lastUpdatedValues.map(row => {
+        if (!row[0]) {
+          modified = true;
+          return [currentTs];
         }
-      }
+        return [row[0]];
+      });
 
-      if (lastUpdatedColIdx !== -1) {
-        // 抓取整個 LastUpdated 欄道的值
-        const lastUpdatedValues = sheet.getRange(2, lastUpdatedColIdx + 1, lastRow - 1, 1).getValues();
-        let modified = false;
-        const newColValues = lastUpdatedValues.map(row => {
-          if (!row[0]) {
-            modified = true;
-            return [currentTs]; // 補上新的時間戳
-          }
-          return [row[0]]; // 保留舊的時間戳
-        });
-
-        if (modified) {
-          // [效能最佳化 / 避免 Quota 耗盡]
-          // 捨棄迴圈中多次調用 setValue() 的舊做法，改將整個直行的資料讀入記憶體修改後，
-          // 使用 setValues()「一發入魂寫回」 (In-Memory Bulk Write)，將時間降至 1 秒內。
-          sheet.getRange(2, lastUpdatedColIdx + 1, newColValues.length, 1).setValues(newColValues).setNumberFormat('0');
-          isUpdated = true;
-        }
+      if (modified) {
+        sheet.getRange(2, lastUpdatedColIdx + 1, newColValues.length, 1).setValues(newColValues).setNumberFormat('0');
+        isUpdated = true;
       }
     });
 
-    // 如果有幫任何一行補上時間戳記，或確實有新增資料的動作，就去按門鈴
     if (isUpdated || (e && e.changeType === 'INSERT_ROW')) {
-      notifyFirebase();
+      SpreadsheetApp.flush();
+      if (ordersChanged || isUpdated) {
+        invalidateLineCaches({ orders: ordersChanged });
+        updateGlobalTimestamp();
+      }
+      notifyFirebase({ action: 'onSpreadsheetChange' });
     }
   } catch (err) {
-    console.error("自動檢查空白 LastUpdated 發生錯誤:", err);
+    console.error("onSpreadsheetChange 自動檢查發生錯誤:", err);
+  } finally {
+    lock.releaseLock();
   }
 }
 
@@ -3400,71 +3755,161 @@ function syncLineOrders() {
 }
 
 /**
- * 🛠️ 歷史訂單「單價」與「小計」一鍵批次補齊函式：
- * 針對 Orders 試算表中所有單價或小計為空的歷史訂單（包含先前進來的 LINE 訂單），
- * 自動根據客戶專屬價目表與商品表預設單價，一次性批次補齊並寫入試算表！
- * 
- * 使用方式：在 Apps Script 頂部函式選單選取「backfillMissingOrderPrices」並點擊「執行」即可。
+ * 🛠️ 訂單「單價」、「小計」與「配送時間」自動補齊函式：
+ * 針對 Orders 試算表中單價或小計為空的訂單（包含由另一本試算表搬移進來的 LINE建單 訂單），
+ * 自動根據客戶專屬價目表與商品表預設單價精準補齊，並僅寫回異動列 + 更新 LastUpdated / Version + 推播 Firebase！
+ *
+ * 使用方式：
+ * 1. 手動：在 Apps Script 頂部函式選單選取「backfillMissingOrderPrices」並點擊「執行」
+ * 2. 自動：執行一次「setupLineOrderSyncTriggers」建立 onChange + 每 5 分鐘定期巡檢排程
  */
-function backfillMissingOrderPrices() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const orderSheet = ss.getSheetByName("Orders") || ss.getSheetByName("ORDERS");
-  if (!orderSheet || orderSheet.getLastRow() <= 1) {
-    console.log("Orders 表無資料。");
-    return { success: true, updatedCount: 0 };
+function backfillMissingOrderPrices(options) {
+  const opts = options || {};
+  const forceZeroPrices = Boolean(opts.forceZeroPrices);
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) {
+    return { success: false, skipped: true, reason: "LOCK_BUSY", updatedCount: 0, timestampFixedCount: 0 };
   }
 
-  const headerMap = ensureHeadersBatch(orderSheet, ["LastUpdated", "Trip", "資料來源", "Version", "單價", "小計"]);
-  const lastRow = orderSheet.getLastRow();
-  const lastCol = orderSheet.getLastColumn();
-  const values = orderSheet.getRange(1, 1, lastRow, lastCol).getValues();
-  const headers = values[0].map(h => String(h || '').trim());
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const sheets = ss.getSheets();
+    const orderSheet =
+      ss.getSheetByName("Orders") ||
+      ss.getSheetByName("ORDERS") ||
+      sheets.find(s => s.getName().trim().toUpperCase() === "ORDERS");
 
-  const custColIdx = headers.findIndex(h => ["客戶名", "customerName", "CustomerName", "客戶名稱"].includes(h));
-  const prodColIdx = headers.findIndex(h => ["品項", "品項名稱", "ProductName", "productName"].includes(h));
-  const qtyColIdx = headers.findIndex(h => ["數量", "Quantity", "quantity"].includes(h));
-  const unitColIdx = headers.findIndex(h => ["單位", "Unit", "unit"].includes(h));
-  const priceColIdx = headerMap["單價"];
-  const subtotalColIdx = headerMap["小計"];
-
-  const sheets = ss.getSheets();
-  const prodMap = buildGlobalProductMap(sheets);
-  const custMap = buildFullCustomerMap(sheets);
-
-  let updatedCount = 0;
-  for (let i = 1; i < values.length; i++) {
-    const row = values[i];
-    const custName = custColIdx !== -1 ? String(row[custColIdx] || '').trim() : '';
-    const prodName = prodColIdx !== -1 ? String(row[prodColIdx] || '').trim() : '';
-    const qty = qtyColIdx !== -1 ? Number(row[qtyColIdx]) || 1 : 1;
-    const unit = unitColIdx !== -1 ? String(row[unitColIdx] || '').trim() : '斤';
-    const currentPrice = row[priceColIdx];
-    const currentSubtotal = row[subtotalColIdx];
-
-    if ((currentPrice === "" || currentPrice === null || currentPrice === undefined) && custName && prodName) {
-      const cInfo = custMap[custName.toLowerCase()] || custMap[custName] || null;
-      const price = resolveItemPriceForCustomer(cInfo, prodName, prodMap);
-      if (price !== "" && typeof price === 'number') {
-        row[priceColIdx] = price;
-        row[subtotalColIdx] = (unit === '元') ? qty : Math.round(price * qty * 100) / 100;
-        updatedCount++;
-      }
-    } else if ((currentSubtotal === "" || currentSubtotal === null || currentSubtotal === undefined) && currentPrice !== "" && !isNaN(Number(currentPrice))) {
-      row[subtotalColIdx] = (unit === '元') ? qty : Math.round(Number(currentPrice) * qty * 100) / 100;
-      updatedCount++;
+    if (!orderSheet || orderSheet.getLastRow() <= 1) {
+      if (!opts.fromCron) console.log("Orders 表無資料。");
+      return { success: true, updatedCount: 0, timestampFixedCount: 0 };
     }
-  }
 
-  if (updatedCount > 0) {
-    safeSetValues(orderSheet, 2, 1, values.slice(1));
-    SpreadsheetApp.flush();
-    try { CacheService.getScriptCache().remove("APP_CACHE_CPT"); } catch(e) {}
-    console.log(`✅ 已成功為 ${updatedCount} 列訂單補齊單價與小計！`);
-  } else {
-    console.log("所有訂單皆已有單價與小計，無需補齊。");
-  }
+    const headerMap = ensureHeadersBatch(orderSheet, ["LastUpdated", "Trip", "資料來源", "Version", "單價", "小計"]);
+    const lastRow = orderSheet.getLastRow();
+    const lastCol = orderSheet.getLastColumn();
+    const values = orderSheet.getRange(1, 1, lastRow, lastCol).getValues();
+    const headers = values[0].map(h => String(h || '').trim());
 
-  return { success: true, updatedCount };
+    const findCol = (names, fallbackKey) => {
+      const idx = headers.findIndex(h => names.includes(h));
+      if (idx !== -1) return idx;
+      return fallbackKey && headerMap[fallbackKey] !== undefined ? headerMap[fallbackKey] : -1;
+    };
+
+    const custColIdx = findCol(["客戶名", "customerName", "CustomerName", "客戶名稱"]);
+    const timeColIdx = findCol(["配送時間", "deliveryTime", "DeliveryTime"]);
+    const prodColIdx = findCol(["品項", "品項名稱", "ProductName", "productName"]);
+    const qtyColIdx = findCol(["數量", "Quantity", "quantity"]);
+    const unitColIdx = findCol(["單位", "Unit", "unit"]);
+    const statusColIdx = findCol(["狀態", "Status", "status"]);
+    const sourceColIdx = findCol(["資料來源", "Source", "source"], "資料來源");
+    const priceColIdx = headerMap["單價"];
+    const subtotalColIdx = headerMap["小計"];
+    const lastUpdatedColIdx = headerMap["LastUpdated"];
+    const versionColIdx = headerMap["Version"];
+
+    if (custColIdx === -1 || prodColIdx === -1 || priceColIdx === undefined || subtotalColIdx === undefined) {
+      return { success: false, error: "Orders 表缺少必要欄位標題", updatedCount: 0, timestampFixedCount: 0 };
+    }
+
+    let prodMap = null;
+    let custMap = null;
+    const ensureMaps = () => {
+      if (!prodMap) prodMap = buildGlobalProductMap(sheets);
+      if (!custMap) custMap = buildFullCustomerMap(sheets);
+    };
+
+    const currentTs = String(Date.now());
+    const updatedRowNums = [];
+    let updatedCount = 0;
+    let timestampFixedCount = 0;
+
+    for (let i = 1; i < values.length; i++) {
+      const row = values[i];
+      const custName = String(row[custColIdx] || '').trim();
+      const prodName = String(row[prodColIdx] || '').trim();
+      if (!custName && !prodName) continue;
+
+      const statusStr = statusColIdx !== -1 ? String(row[statusColIdx] || '').trim().toUpperCase() : '';
+      if (statusStr === 'DELETED') continue;
+
+      const sourceStr = sourceColIdx !== -1 ? String(row[sourceColIdx] || '').trim() : '';
+      const isLineOrder = sourceStr.toUpperCase().indexOf('LINE') !== -1;
+
+      const rawQty = qtyColIdx !== -1 ? row[qtyColIdx] : '';
+      const qty = (rawQty !== "" && rawQty !== null && rawQty !== undefined && !isNaN(Number(rawQty))) ? Number(rawQty) : 1;
+      const unit = unitColIdx !== -1 ? (String(row[unitColIdx] || '').trim() || '斤') : '斤';
+
+      const currentPrice = row[priceColIdx];
+      const currentSubtotal = row[subtotalColIdx];
+      const isPriceBlank = currentPrice === "" || currentPrice === null || currentPrice === undefined;
+      const isZeroPriceToFix = (forceZeroPrices || isLineOrder) && !isPriceBlank && !isNaN(Number(currentPrice)) && Number(currentPrice) === 0;
+
+      let rowPriceChanged = false;
+
+      if ((isPriceBlank || isZeroPriceToFix) && custName && prodName) {
+        ensureMaps();
+        const cInfo = custMap[custName.toLowerCase()] || custMap[custName] || null;
+        const price = resolveItemPriceForCustomer(cInfo, prodName, prodMap);
+        if (price !== "" && typeof price === 'number' && (!isZeroPriceToFix || price > 0)) {
+          row[priceColIdx] = price;
+          row[subtotalColIdx] = (unit === '元') ? qty : Math.round(price * qty * 100) / 100;
+          rowPriceChanged = true;
+        }
+        // 順便補齊該筆訂單空缺的配送時間
+        if (timeColIdx !== -1 && !String(row[timeColIdx] || '').trim() && cInfo && cInfo.deliveryTime) {
+          row[timeColIdx] = cInfo.deliveryTime;
+          rowPriceChanged = true;
+        }
+      } else {
+        const isSubBlank = currentSubtotal === "" || currentSubtotal === null || currentSubtotal === undefined;
+        const isZeroSubToFix = (forceZeroPrices || isLineOrder) && !isSubBlank && !isNaN(Number(currentSubtotal)) && Number(currentSubtotal) === 0;
+        if ((isSubBlank || isZeroSubToFix) && currentPrice !== "" && currentPrice !== null && !isNaN(Number(currentPrice))) {
+          const calcSub = (unit === '元') ? qty : Math.round(Number(currentPrice) * qty * 100) / 100;
+          if (!isZeroSubToFix || calcSub > 0) {
+            row[subtotalColIdx] = calcSub;
+            rowPriceChanged = true;
+          }
+        }
+      }
+
+      // 若是外部剛搬入的新列但沒帶 LastUpdated，順手補齊好讓增量同步抓得到
+      const missingLastUpdated = lastUpdatedColIdx !== undefined && !row[lastUpdatedColIdx];
+      if (rowPriceChanged || missingLastUpdated) {
+        if (lastUpdatedColIdx !== undefined) {
+          row[lastUpdatedColIdx] = currentTs;
+        }
+        if (versionColIdx !== undefined) {
+          const curVer = row[versionColIdx];
+          row[versionColIdx] = (curVer === "" || curVer === null || curVer === undefined)
+            ? 1
+            : (rowPriceChanged ? (Number(curVer) || 0) + 1 : Number(curVer));
+        }
+        updatedRowNums.push(i + 1);
+        if (rowPriceChanged) {
+          updatedCount++;
+        } else {
+          timestampFixedCount++;
+        }
+      }
+    }
+
+    if (updatedRowNums.length > 0) {
+      flushUpdatedRows_(orderSheet, values, updatedRowNums);
+      SpreadsheetApp.flush();
+      invalidateLineCaches({ orders: true });
+      try { CacheService.getScriptCache().remove("APP_CACHE_CPT"); } catch(e) {}
+      updateGlobalTimestamp();
+      notifyFirebase({ action: 'backfillMissingOrderPrices' });
+      console.log(`✅ 已成功補齊 ${updatedCount} 列訂單的單價/小計（另補時間戳 ${timestampFixedCount} 列）！`);
+    } else if (!opts.fromCron) {
+      console.log("所有訂單皆已有單價與小計，無需補齊。");
+    }
+
+    return { success: true, updatedCount, timestampFixedCount };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function isCancelledOrderStatus(status) {
@@ -3665,7 +4110,34 @@ function checkReminders(forceRuleIdOrEvent = null, isDryRun = false) {
   const channelToken = String(settings.lineChannelToken || '').trim();
   const adminUserIdStr = String(settings.lineUserId || '').trim();
   const adminUserIds = adminUserIdStr.split(',').map(id => id.trim()).filter(Boolean);
-  if (!rules.length || !channelToken) return [];
+
+  // 若沒有提醒規則，仍不可提早結束，必須繼續檢查「每日出車簡報」排程
+  if (!rules.length) {
+    if (triggerSource === "SYSTEM_CRON" && !isDryRun && !forceRuleId) {
+      try {
+        runDailyBriefingCheck(false, false, null);
+      } catch (briefErr) {
+        console.warn("runDailyBriefingCheck error: " + briefErr.toString());
+        try {
+          const tzErr = SS.getSpreadsheetTimeZone() || "Asia/Taipei";
+          const tsErr = Utilities.formatDate(new Date(), tzErr, "yyyy-MM-dd HH:mm:ss");
+          getNotificationLogSheet().appendRow([tsErr, "SYSTEM_CRON", "DAILY_BRIEFING", "每日出車簡報", "ERROR", JSON.stringify({ Error: briefErr.toString() })]);
+        } catch (logErr) {}
+      }
+    }
+    return [];
+  }
+
+  if (!channelToken) {
+    if (triggerSource === "SYSTEM_CRON" && !isDryRun && !forceRuleId) {
+      try {
+        runDailyBriefingCheck(false, false, null);
+      } catch (briefErr) {
+        console.warn("runDailyBriefingCheck error: " + briefErr.toString());
+      }
+    }
+    return [];
+  }
 
   const now = new Date();
   const timeZone = SS.getSpreadsheetTimeZone() || "Asia/Taipei";
@@ -4456,6 +4928,10 @@ function checkReminders(forceRuleIdOrEvent = null, isDryRun = false) {
       runDailyBriefingCheck(false, false, null);
     } catch (briefErr) {
       console.warn("runDailyBriefingCheck error: " + briefErr.toString());
+      try {
+        const tsErr = Utilities.formatDate(new Date(), timeZone, "yyyy-MM-dd HH:mm:ss");
+        getNotificationLogSheet().appendRow([tsErr, "SYSTEM_CRON", "DAILY_BRIEFING", "每日出車簡報", "ERROR", JSON.stringify({ Error: briefErr.toString() })]);
+      } catch (logErr) {}
     }
   }
 
@@ -4607,12 +5083,11 @@ function buildThreeSectionBriefingText(options) {
  */
 function renderCustomBriefingTemplate(options) {
   const template = String(options.template || '');
-  if (!template.trim()) return '';
-
   const titleDate = options.titleDate || '';
   const ordersSlice = options.orders || [];
   const customerByIdMap = options.customerByIdMap || {};
   const customerByNameMap = options.customerByNameMap || {};
+  const customerByNameLowerMap = options.customerByNameLowerMap || {};
   const emptyStoreBehavior = options.emptyStoreBehavior || 'HIDE_LINE';
   const appendItemTotals = options.appendItemTotals === true;
   const includeTripInfo = options.includeTripInfo === true;
@@ -4620,12 +5095,13 @@ function renderCustomBriefingTemplate(options) {
   const missingCustomers = options.missingCustomers || [];
 
   const custOrderMap = {};
+  const custOrderLowerMap = {};
   const itemTotalsMap = {};
 
   ordersSlice.forEach(o => {
     const cName = String(o.customerName || '').trim();
     if (!cName) return;
-    const cust = customerByNameMap[cName];
+    const cust = customerByNameMap[cName] || customerByNameLowerMap[cName.toLowerCase()];
     if (!custOrderMap[cName]) {
       custOrderMap[cName] = {
         customerName: cName,
@@ -4636,6 +5112,7 @@ function renderCustomBriefingTemplate(options) {
         items: [],
         notes: []
       };
+      custOrderLowerMap[cName.toLowerCase()] = custOrderMap[cName];
     }
 
     const pName = o.productName || (o.product && o.product.name) || '未命名品項';
@@ -4687,22 +5164,32 @@ function renderCustomBriefingTemplate(options) {
     ? `❓ 以下標籤店家今日非公休但 0 筆訂單：\n${missingCustomers.map(c => `• ${c.name}`).join('\n')}`
     : '__REMOVE_LINE__';
 
-  const hasManualTotalsToken = template.indexOf('{{總備貨小計}}') !== -1;
+  const effectiveTemplate = template.trim()
+    ? template
+    : `🚚【今日重點出車】${titleDate}`;
+  const hasManualTotalsToken = effectiveTemplate.indexOf('{{總備貨小計}}') !== -1;
+  const renderedCustomerLowerSet = new Set();
 
-  let rendered = template
+  let rendered = effectiveTemplate
     .replace(/\{\{今日日期\}\}/g, titleDate)
     .replace(/\{\{總備貨小計\}\}/g, subtotalText)
     .replace(/\{\{無單確認名單\}\}/g, missingText)
     .replace(/\{\{店家:([^|}]+)(?:\|([^}]+))?\}\}/g, (_, rawName, rawId) => {
-      const custObj = (rawId && customerByIdMap[String(rawId).trim()]) || customerByNameMap[String(rawName).trim()];
-      const targetName = custObj ? String(custObj.name).trim() : String(rawName).trim();
-      const block = custOrderMap[targetName];
+      const trimmedName = String(rawName || '').trim();
+      const trimmedId = rawId ? String(rawId).trim() : '';
+      const custObj =
+        (trimmedId && customerByIdMap[trimmedId]) ||
+        customerByNameMap[trimmedName] ||
+        customerByNameLowerMap[trimmedName.toLowerCase()];
+      const targetName = custObj ? String(custObj.name).trim() : trimmedName;
+      const block = custOrderMap[targetName] || custOrderLowerMap[targetName.toLowerCase()] || custOrderLowerMap[trimmedName.toLowerCase()];
       if (!block) {
         return emptyStoreBehavior === 'SHOW_NO_ORDER'
           ? `▸ ${targetName}（⭕ 今日無單）`
           : '__REMOVE_LINE__';
       }
-      return formatCustomerTokenBlock(targetName, block);
+      renderedCustomerLowerSet.add(String(block.customerName).trim().toLowerCase());
+      return formatCustomerTokenBlock(block.customerName, block);
     });
 
   rendered = rendered
@@ -4713,6 +5200,18 @@ function renderCustomBriefingTemplate(options) {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
+  // 防呆保護：若有有效訂單屬於白名單內，但該店家標籤尚未放進模板（或店名曾異動未命中標籤），自動補附於訊息下方，確保絕不漏單！
+  const unplacedBlocks = Object.values(custOrderMap).filter(
+    b => !renderedCustomerLowerSet.has(String(b.customerName).trim().toLowerCase())
+  );
+  if (unplacedBlocks.length > 0) {
+    const fallbackBlocksText = unplacedBlocks
+      .map(b => formatCustomerTokenBlock(b.customerName, b))
+      .join('\n──────────\n');
+    const prefixNotice = rendered ? '\n━━━━━━━━━━━━━━\n📌 以下今日訂單（未列入上方模板位置，系統自動補附）：\n' : '';
+    rendered = `${rendered}${prefixNotice}${fallbackBlocksText}`.trim();
+  }
+
   if (appendItemTotals && !hasManualTotalsToken && totalsArr.length > 0) {
     rendered += `\n━━━━━━━━━━━━━━\n📦 總備貨小計：\n${totalsArr.join('、')}`;
   }
@@ -4722,6 +5221,9 @@ function renderCustomBriefingTemplate(options) {
 
 /**
  * 方案二核心：每日出車簡報排程與手動推演/發送
+ * 原則：
+ * 1. 無有效配送訂單時「絕不發送 LINE」，但「必須記錄於執行日誌 (SKIPPED)」。
+ * 2. 有有效訂單時具備排程漂移補發、模板未置入標籤自動補附、預設管理員回退，確保絕不漏送。
  */
 function runDailyBriefingCheck(isDryRun = false, forceRun = false, overrideConfig = null) {
   const configSheet = getConfigSheet();
@@ -4754,10 +5256,26 @@ function runDailyBriefingCheck(isDryRun = false, forceRun = false, overrideConfi
   const dateNumStr = Utilities.formatDate(now, timeZone, "dd");
   const todayStr = `${year}-${month}-${dateNumStr}`;
   const currentHour = Utilities.formatDate(now, timeZone, "HH");
+  const currentHourInt = parseInt(currentHour, 10);
   const currentDayNum = parseInt(Utilities.formatDate(now, timeZone, "u"), 10) % 7;
   const shortDays = ['日', '一', '二', '三', '四', '五', '六'];
   const titleDate = `${Number(month)}/${Number(dateNumStr)}(${shortDays[currentDayNum]})`;
   const scriptCache = CacheService.getScriptCache();
+
+  const appendBriefingLog = (source, bId, bName, status, detailsObj) => {
+    if (isDryRun) return;
+    try {
+      const ts = Utilities.formatDate(new Date(), timeZone, "yyyy-MM-dd HH:mm:ss");
+      getNotificationLogSheet().appendRow([
+        ts,
+        source,
+        bId,
+        bName,
+        status,
+        JSON.stringify(detailsObj || {})
+      ]);
+    } catch (e) {}
+  };
 
   // 先檢查是否有任何需要執行的簡報（避免全部未啟用／非排程時段卻重複讀取工作表）
   const activeCandidates = [];
@@ -4767,39 +5285,76 @@ function runDailyBriefingCheck(isDryRun = false, forceRun = false, overrideConfi
     const bId = String(b.id || (bIdx === 0 ? 'DAILY_BRIEFING' : `BRIEFING_${bIdx}`));
     const bName = String(b.name || '每日出車簡報');
 
-    if (!channelToken) {
-      if (forceRun) {
-        const details = { reason: "未設定 LINE Channel Access Token" };
-        if (!isDryRun) {
-          try {
-            const ts = Utilities.formatDate(new Date(), timeZone, "yyyy-MM-dd HH:mm:ss");
-            getNotificationLogSheet().appendRow([ts, "MANUAL_TEST", bId, bName, "SKIPPED", JSON.stringify(details)]);
-          } catch (e) {}
-        }
-        return [{ ruleId: bId, ruleName: bName, status: "SKIPPED", details }];
-      }
-      continue;
-    }
-
     if (!b.enabled && !forceRun) {
       continue;
     }
 
-    const scheduleArr = Array.isArray(b.schedule) ? b.schedule.map(String) : ['1', '2', '3', '4', '5', '6'];
-    const timeStr = String(b.timeToNotify || '06:00');
+    const scheduleArr = (Array.isArray(b.schedule) ? b.schedule : ['1', '2', '3', '4', '5', '6']).map(x => String(x).trim());
+    const timeStr = String(b.timeToNotify || '06:00').trim();
+    const targetHourParts = timeStr.split(':');
+    const targetHourInt = !isNaN(parseInt(targetHourParts[0], 10)) ? parseInt(targetHourParts[0], 10) : 6;
+    const targetHourPadded = String(targetHourInt).padStart(2, '0');
+
     const safeBid = bId.replace(/[^a-zA-Z0-9_-]/g, '_');
     const cacheKey = `BRIEFING_SENT_${safeBid}_${year}${month}${dateNumStr}_${currentHour}`;
+    const sentTodayKey = `BRIEFING_SENT_DAY_${safeBid}_${year}${month}${dateNumStr}`;
+    const attemptedTargetKey = `BRIEFING_ATTEMPT_${safeBid}_${year}${month}${dateNumStr}_${targetHourPadded}`;
+    const tokenSkipLogKey = `BRIEFING_TOKEN_SKIP_${safeBid}_${year}${month}${dateNumStr}_${currentHour}`;
+
+    const isScheduledDay = scheduleArr.includes(String(currentDayNum)) || scheduleArr.includes('每天');
+    let isCatchUpRun = false;
 
     if (!forceRun) {
-      if (!scheduleArr.includes(String(currentDayNum)) || !timeStr.startsWith(currentHour)) {
+      if (!isScheduledDay) {
         continue;
       }
-      if (!isDryRun && scriptCache.get(cacheKey)) {
+      const exactHourMatch = currentHourInt === targetHourInt;
+      const canCatchUpNextHour =
+        targetHourInt < 23 &&
+        currentHourInt === targetHourInt + 1 &&
+        !scriptCache.get(sentTodayKey) &&
+        !scriptCache.get(attemptedTargetKey);
+
+      if (!exactHourMatch && !canCatchUpNextHour) {
         continue;
+      }
+      if (!isDryRun && (scriptCache.get(cacheKey) || scriptCache.get(sentTodayKey))) {
+        continue;
+      }
+      if (canCatchUpNextHour) {
+        isCatchUpRun = true;
       }
     }
 
-    activeCandidates.push({ briefing: b, bId, bName, cacheKey });
+    if (!channelToken) {
+      const details = {
+        reason: "未設定 LINE Channel Access Token（簡報未發送，請至通知中心補填 Token）",
+        targetDatesText: titleDate,
+        currentHour: currentHourInt
+      };
+      if (forceRun) {
+        appendBriefingLog("MANUAL_TEST", bId, bName, "SKIPPED", details);
+        return [{ ruleId: bId, ruleName: bName, status: "SKIPPED", details }];
+      }
+      if (!isDryRun && !scriptCache.get(tokenSkipLogKey)) {
+        appendBriefingLog("SYSTEM_CRON", bId, bName, "SKIPPED", details);
+        try {
+          scriptCache.put(tokenSkipLogKey, "1", 3600);
+          scriptCache.put(attemptedTargetKey, "1", 21600);
+        } catch (e) {}
+      }
+      continue;
+    }
+
+    activeCandidates.push({
+      briefing: b,
+      bId,
+      bName,
+      cacheKey,
+      sentTodayKey,
+      attemptedTargetKey,
+      isCatchUpRun
+    });
   }
 
   if (activeCandidates.length === 0) {
@@ -4807,52 +5362,102 @@ function runDailyBriefingCheck(isDryRun = false, forceRun = false, overrideConfi
       const b0 = briefingList[0];
       const b0Id = String(b0.id || 'DAILY_BRIEFING');
       const b0Name = String(b0.name || '每日出車簡報');
-      const details = { reason: "每日出車簡報尚未啟用" };
-      if (!isDryRun) {
-        try {
-          const ts = Utilities.formatDate(new Date(), timeZone, "yyyy-MM-dd HH:mm:ss");
-          getNotificationLogSheet().appendRow([ts, "MANUAL_TEST", b0Id, b0Name, "SKIPPED", JSON.stringify(details)]);
-        } catch (e) {}
-      }
+      const details = { reason: "每日出車簡報尚未啟用", targetDatesText: titleDate, currentHour: currentHourInt };
+      appendBriefingLog("MANUAL_TEST", b0Id, b0Name, "SKIPPED", details);
       return [{ ruleId: b0Id, ruleName: b0Name, status: "SKIPPED", details }];
     }
     return [];
   }
 
-  const data = getData(todayStr, 0);
+  // 從昨天起抓單（避免時區/凌晨交界遺漏），並同步 parse 客戶公休欄位
+  const yesterdayStr = Utilities.formatDate(new Date(now.getTime() - 24 * 60 * 60 * 1000), timeZone, "yyyy-MM-dd");
+  const data = getData(yesterdayStr, 0);
   const customers = data.customers || [];
   const customerByNameMap = {};
+  const customerByNameLowerMap = {};
   const customerByIdMap = {};
-  customers.forEach(c => {
-    if (c.name) customerByNameMap[String(c.name).trim()] = c;
-    if (c.id) customerByIdMap[String(c.id).trim()] = c;
-  });
+
+  const parseGasJsonArraySafe = (raw) => {
+    if (Array.isArray(raw)) return raw;
+    if (!raw) return [];
+    const str = String(raw).trim();
+    if (!str) return [];
+    if (str.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(str);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (e) {}
+    }
+    return str.split(',').map(s => s.trim()).filter(Boolean);
+  };
 
   const normalizeGasDate = (dStr) => {
     if (!dStr) return "";
     if (dStr instanceof Date) return Utilities.formatDate(dStr, timeZone, "yyyy-MM-dd");
-    return String(dStr).split(' ')[0].replace(/\//g, '-');
+    let cleaned = String(dStr).trim().split(/[ T]/)[0].replace(/\./g, '-').replace(/\//g, '-');
+    if (/^\d{1,2}-\d{1,2}$/.test(cleaned)) {
+      const md = cleaned.split('-');
+      return `${year}-${md[0].padStart(2, '0')}-${md[1].padStart(2, '0')}`;
+    }
+    const parts = cleaned.split('-');
+    if (parts.length === 3) {
+      let y = parts[0];
+      if (y.length === 2) y = "20" + y;
+      if (y.length === 3 && parseInt(y, 10) < 1900) y = String(parseInt(y, 10) + 1911);
+      return `${y}-${String(parts[1]).padStart(2, '0')}-${String(parts[2]).padStart(2, '0')}`;
+    }
+    return cleaned;
   };
+
+  customers.forEach(c => {
+    c._offDaysNum = parseGasJsonArraySafe(c.offDays).map(x => Number(x)).filter(n => !isNaN(n));
+    c._holidayDatesNorm = parseGasJsonArraySafe(c.holidayDates).map(d => normalizeGasDate(d)).filter(Boolean);
+    const cleanName = String(c.name || '').trim();
+    if (cleanName) {
+      customerByNameMap[cleanName] = c;
+      customerByNameLowerMap[cleanName.toLowerCase()] = c;
+    }
+    if (c.id) customerByIdMap[String(c.id).trim()] = c;
+  });
 
   const todayOrders = (data.orders || []).filter(o =>
     normalizeGasDate(o.deliveryDate) === todayStr && !isCancelledOrderStatus(o.status)
   );
 
-  const orderedCustNamesSet = new Set(todayOrders.map(o => String(o.customerName || '').trim()));
+  const orderedCustNamesLowerSet = new Set(
+    todayOrders.map(o => String(o.customerName || '').trim().toLowerCase()).filter(Boolean)
+  );
   const staffMap = getStaffInfoMap();
+
+  // 若未填預設管理員 LINE ID，自動備援尋找已綁定 LINE 的管理員/領班帳號
+  const fallbackAdminStaffLineIds = [];
+  Object.values(staffMap).forEach(st => {
+    const r = String(st.role || '').toLowerCase();
+    const lid = String(st.line_user_id || '').trim();
+    if ((r === 'admin' || r === 'manager') && lid && !fallbackAdminStaffLineIds.includes(lid)) {
+      fallbackAdminStaffLineIds.push(lid);
+    }
+  });
+  const effectiveAdminUserIds = adminUserIds.length > 0 ? adminUserIds : fallbackAdminStaffLineIds;
+
   const allResults = [];
 
   for (let cIdx = 0; cIdx < activeCandidates.length; cIdx++) {
-    const { briefing, bId, bName, cacheKey } = activeCandidates[cIdx];
+    const { briefing, bId, bName, cacheKey, sentTodayKey, attemptedTargetKey, isCatchUpRun } = activeCandidates[cIdx];
+
+    if (!forceRun && !isDryRun) {
+      try { scriptCache.put(attemptedTargetKey, "1", 21600); } catch (e) {}
+    }
 
     const returnSkip = (reason, extra) => {
-      const details = Object.assign({ reason }, extra || {});
-      if (!isDryRun) {
-        try {
-          const ts = Utilities.formatDate(new Date(), timeZone, "yyyy-MM-dd HH:mm:ss");
-          getNotificationLogSheet().appendRow([ts, forceRun ? "MANUAL_TEST" : "SYSTEM_CRON", bId, bName, "SKIPPED", JSON.stringify(details)]);
-        } catch (e) {}
-      }
+      const details = Object.assign({
+        reason,
+        targetDatesText: titleDate,
+        currentHour: currentHourInt,
+        todayTotalOrders: todayOrders.length,
+        ...(isCatchUpRun ? { catchUpFromMissedHour: true } : {})
+      }, extra || {});
+      appendBriefingLog(forceRun ? "MANUAL_TEST" : "SYSTEM_CRON", bId, bName, "SKIPPED", details);
       return { ruleId: bId, ruleName: bName, status: "SKIPPED", details };
     };
 
@@ -4860,81 +5465,319 @@ function runDailyBriefingCheck(isDryRun = false, forceRun = false, overrideConfi
     const groupBy = briefing.groupBy || 'BY_DRIVER';
 
     let statsEvaluated = customers.length;
-    let statsMatchedCust = orderedCustNamesSet.size;
+    let statsMatchedCust = orderedCustNamesLowerSet.size;
     let statsMatchedOrders = todayOrders.length;
 
-  if (briefing.briefingMode === 'CUSTOM_TEMPLATE') {
-    const includedIds = Array.isArray(briefing.includedCustomerIds) ? briefing.includedCustomerIds.map(id => String(id).trim()).filter(Boolean) : [];
-    const allowedNameSet = new Set();
-    includedIds.forEach(id => {
-      const custObj = customerByIdMap[id];
-      if (custObj && !custObj.isArchived && custObj.name) {
-        allowedNameSet.add(String(custObj.name).trim());
-      }
-    });
+    if (briefing.briefingMode === 'CUSTOM_TEMPLATE') {
+      const includedIds = Array.isArray(briefing.includedCustomerIds)
+        ? briefing.includedCustomerIds.map(id => String(id).trim()).filter(Boolean)
+        : [];
+      const allowedNameLowerSet = new Set();
+      const missingCheckCustMap = {};
 
-    const scopedOrders = todayOrders.filter(o => allowedNameSet.has(String(o.customerName || '').trim()));
-    const missingIncluded = includedIds
-      .map(id => customerByIdMap[id])
-      .filter(c => {
-        if (!c || c.isArchived || c.isPaused) return false;
-        const isOff = (Array.isArray(c.offDays) && c.offDays.includes(currentDayNum)) ||
-                      (Array.isArray(c.holidayDates) && c.holidayDates.includes(todayStr));
-        return !isOff && !orderedCustNamesSet.has(String(c.name || '').trim());
-      });
-
-    statsEvaluated = includedIds.length;
-    statsMatchedCust = new Set(scopedOrders.map(o => String(o.customerName || '').trim())).size;
-    statsMatchedOrders = scopedOrders.length;
-
-    if (scopedOrders.length === 0 && missingIncluded.length === 0 && briefing.emptyStoreBehavior !== 'SHOW_NO_ORDER') {
-      allResults.push(returnSkip("今日白名單標籤店家尚無有效配送訂單", {
-        customersEvaluated: statsEvaluated,
-        customersMatched: 0,
-        ordersMatched: 0
-      }));
-      continue;
-    }
-
-    const renderOptsBase = {
-      template: briefing.customTemplate || '',
-      titleDate,
-      customerByIdMap,
-      customerByNameMap,
-      emptyStoreBehavior: briefing.emptyStoreBehavior || 'HIDE_LINE',
-      appendItemTotals: briefing.customIncludeItemTotals === true,
-      includeTripInfo: briefing.includeTripInfo === true,
-      includeDeliveryTime: briefing.includeDeliveryTime === true
-    };
-
-    if (groupBy === 'BY_DRIVER') {
-      const driverGroups = {};
-      const unassignedOrders = [];
-
-      scopedOrders.forEach(o => {
-        const aId = String(o.assignedTo || '').trim();
-        const staffObj = aId ? staffMap[aId.toLowerCase()] : null;
-        const lineId = staffObj?.line_user_id || (aId ? getStaffLineId(aId) : null);
-        if (aId && lineId) {
-          if (!driverGroups[aId]) {
-            driverGroups[aId] = {
-              staffName: o.assignedName || staffObj?.name || aId,
-              lineId: lineId,
-              orders: []
-            };
-          }
-          driverGroups[aId].orders.push(o);
-        } else {
-          unassignedOrders.push(o);
+      includedIds.forEach(id => {
+        const custObj = customerByIdMap[id];
+        if (custObj && !custObj.isArchived && custObj.name) {
+          const cleanName = String(custObj.name).trim();
+          allowedNameLowerSet.add(cleanName.toLowerCase());
+          missingCheckCustMap[cleanName.toLowerCase()] = custObj;
         }
       });
 
-      Object.values(driverGroups).forEach(g => {
-        const text = renderCustomBriefingTemplate(Object.assign({}, renderOptsBase, {
-          orders: g.orders,
-          missingCustomers: []
+      // 容錯補齊：也掃描模板內實際放入的 {{店家:名稱|ID}} 標籤，避免白名單與模板同步落差或客戶改名導致漏單
+      const tplStr = String(briefing.customTemplate || '');
+      tplStr.replace(/\{\{店家:([^|}]+)(?:\|([^}]+))?\}\}/g, (_, rawName, rawId) => {
+        const trimmedName = String(rawName || '').trim();
+        const trimmedId = rawId ? String(rawId).trim() : '';
+        const custObj =
+          (trimmedId && customerByIdMap[trimmedId]) ||
+          customerByNameMap[trimmedName] ||
+          customerByNameLowerMap[trimmedName.toLowerCase()];
+        if (custObj && !custObj.isArchived && custObj.name) {
+          const cn = String(custObj.name).trim();
+          allowedNameLowerSet.add(cn.toLowerCase());
+          missingCheckCustMap[cn.toLowerCase()] = custObj;
+        } else if (trimmedName) {
+          allowedNameLowerSet.add(trimmedName.toLowerCase());
+        }
+        return '';
+      });
+
+      const scopedOrders = todayOrders.filter(o =>
+        allowedNameLowerSet.has(String(o.customerName || '').trim().toLowerCase())
+      );
+
+      const missingIncluded = Object.values(missingCheckCustMap).filter(c => {
+        if (!c || c.isArchived || c.isPaused) return false;
+        const offDays = Array.isArray(c._offDaysNum) ? c._offDaysNum : [];
+        const holidayDates = Array.isArray(c._holidayDatesNorm) ? c._holidayDatesNorm : [];
+        const isOff = offDays.includes(currentDayNum) || holidayDates.includes(todayStr);
+        return !isOff && !orderedCustNamesLowerSet.has(String(c.name || '').trim().toLowerCase());
+      });
+
+      statsEvaluated = allowedNameLowerSet.size;
+      statsMatchedCust = new Set(scopedOrders.map(o => String(o.customerName || '').trim().toLowerCase())).size;
+      statsMatchedOrders = scopedOrders.length;
+
+      // 核心規範：只要今日目標範圍無有效訂單（0 筆），絕不發送 LINE，但必須寫入執行日誌！
+      if (scopedOrders.length === 0) {
+        const diag = [];
+        let skipReason = `今日（${titleDate}）無有效配送訂單（未發送 LINE，已記錄於執行日誌）`;
+        if (allowedNameLowerSet.size === 0) {
+          skipReason = `本簡報白名單／模板尚未納入任何有效店家（未發送，請先添加店家標籤）`;
+        } else if (todayOrders.length > 0) {
+          const otherNames = Array.from(new Set(todayOrders.map(o => String(o.customerName || '').trim()).filter(Boolean))).slice(0, 6);
+          skipReason = `全廠今日有 ${todayOrders.length} 筆訂單，但皆不在本簡報白名單店家內（未發送 LINE，已記錄於執行日誌）`;
+          diag.push(`今日有訂貨但未列入此簡報白名單之店家：${otherNames.join('、')}${todayOrders.length > otherNames.length ? ' 等' : ''}`);
+        } else if (missingIncluded.length > 0) {
+          diag.push(`白名單中今日應營業但尚未下單：${missingIncluded.slice(0, 6).map(c => c.name).join('、')}${missingIncluded.length > 6 ? ` 等共 ${missingIncluded.length} 家` : ''}`);
+        } else {
+          diag.push(`今日白名單店家共 ${allowedNameLowerSet.size} 家，皆無訂單或為公休／暫停狀態`);
+        }
+        allResults.push(returnSkip(skipReason, {
+          customersEvaluated: statsEvaluated,
+          customersMatched: 0,
+          ordersMatched: 0,
+          diagnosticBreakdown: diag
         }));
-        if (text) {
+        continue;
+      }
+
+      const renderOptsBase = {
+        template: briefing.customTemplate || '',
+        titleDate,
+        customerByIdMap,
+        customerByNameMap,
+        customerByNameLowerMap,
+        emptyStoreBehavior: briefing.emptyStoreBehavior || 'HIDE_LINE',
+        appendItemTotals: briefing.customIncludeItemTotals === true,
+        includeTripInfo: briefing.includeTripInfo === true,
+        includeDeliveryTime: briefing.includeDeliveryTime === true
+      };
+
+      if (groupBy === 'BY_DRIVER') {
+        const driverGroups = {};
+        const unassignedOrders = [];
+        const unboundDriverNames = [];
+
+        scopedOrders.forEach(o => {
+          const aId = String(o.assignedTo || '').trim();
+          const staffObj = aId ? staffMap[aId.toLowerCase()] : null;
+          const lineId = (staffObj && staffObj.line_user_id) || (aId ? getStaffLineId(aId) : null);
+          if (aId && lineId) {
+            if (!driverGroups[aId]) {
+              driverGroups[aId] = {
+                staffName: o.assignedName || (staffObj && staffObj.name) || aId,
+                lineId: lineId,
+                orders: []
+              };
+            }
+            driverGroups[aId].orders.push(o);
+          } else {
+            if (aId) {
+              const dName = o.assignedName || (staffObj && staffObj.name) || aId;
+              if (!unboundDriverNames.includes(dName)) unboundDriverNames.push(dName);
+            }
+            unassignedOrders.push(o);
+          }
+        });
+
+        Object.values(driverGroups).forEach(g => {
+          const text = renderCustomBriefingTemplate(Object.assign({}, renderOptsBase, {
+            orders: g.orders,
+            missingCustomers: []
+          }));
+          if (text) {
+            splitLineMessageChunks(text).forEach(chunk => {
+              outboundMessages.push({
+                targetLineIds: [g.lineId],
+                recipientName: `${g.staffName} (司機)`,
+                text: chunk
+              });
+            });
+          }
+        });
+
+        // 只要有未指派／司機未綁定的單（且允許補送或完全沒任何司機可送），就併入管理員監控（含自動回退管理員帳號）
+        const shouldSendAdminMonitor =
+          effectiveAdminUserIds.length > 0 &&
+          ((unassignedOrders.length > 0 && (briefing.fallbackToAdminIfUnassigned !== false || Object.keys(driverGroups).length === 0)) ||
+            missingIncluded.length > 0);
+
+        if (shouldSendAdminMonitor) {
+          const adminOrders = (briefing.fallbackToAdminIfUnassigned !== false || Object.keys(driverGroups).length === 0)
+            ? unassignedOrders
+            : [];
+          if (adminOrders.length > 0 || missingIncluded.length > 0) {
+            const adminText = renderCustomBriefingTemplate(Object.assign({}, renderOptsBase, {
+              orders: adminOrders,
+              missingCustomers: missingIncluded
+            }));
+            if (adminText) {
+              splitLineMessageChunks(adminText).forEach(chunk => {
+                outboundMessages.push({
+                  targetLineIds: effectiveAdminUserIds,
+                  recipientName: adminUserIds.length > 0 ? "管理員 (監控／未指派補送)" : "管理員帳號備援 (未設預設 ID)",
+                  text: chunk
+                });
+              });
+            }
+          }
+        }
+
+        if (outboundMessages.length === 0) {
+          const diag = [];
+          if (unboundDriverNames.length > 0) diag.push(`司機尚未綁定 LINE：${unboundDriverNames.join('、')}`);
+          if (unassignedOrders.length > 0) diag.push(`尚有 ${unassignedOrders.length} 筆訂單未指派司機`);
+          if (effectiveAdminUserIds.length === 0) diag.push(`系統「預設 LINE User ID」及管理員帳號均未綁定 LINE`);
+          allResults.push(returnSkip("今日有訂單但無任何可接收 LINE 的司機或管理員", {
+            customersEvaluated: statsEvaluated,
+            customersMatched: statsMatchedCust,
+            ordersMatched: statsMatchedOrders,
+            diagnosticBreakdown: diag
+          }));
+          continue;
+        }
+      } else if (groupBy === 'SPECIFIC_STAFF') {
+        const staffIds = Array.isArray(briefing.targetStaffIds) ? briefing.targetStaffIds : [];
+        const resolvedLineIds = [];
+        const resolvedNames = [];
+        const unboundTargets = [];
+        staffIds.forEach(sId => {
+          const staffObj = staffMap[String(sId).trim().toLowerCase()];
+          const lid = (staffObj && staffObj.line_user_id) || getStaffLineId(sId);
+          if (lid) {
+            if (!resolvedLineIds.includes(lid)) resolvedLineIds.push(lid);
+            resolvedNames.push(staffObj ? staffObj.name : sId);
+          } else {
+            unboundTargets.push(staffObj ? staffObj.name : sId);
+          }
+        });
+
+        if (resolvedLineIds.length > 0) {
+          const text = renderCustomBriefingTemplate(Object.assign({}, renderOptsBase, {
+            orders: scopedOrders,
+            missingCustomers: missingIncluded
+          }));
+          if (text) {
+            splitLineMessageChunks(text).forEach(chunk => {
+              outboundMessages.push({
+                targetLineIds: resolvedLineIds,
+                recipientName: `指定用戶：${resolvedNames.join('、')}`,
+                text: chunk
+              });
+            });
+          }
+        } else if (effectiveAdminUserIds.length > 0) {
+          // 避免因指定人員未綁定或忘記勾選導致當日有單卻漏發：退回管理員並附提醒
+          const text = renderCustomBriefingTemplate(Object.assign({}, renderOptsBase, {
+            orders: scopedOrders,
+            missingCustomers: missingIncluded
+          }));
+          if (text) {
+            const warnHeader = staffIds.length === 0
+              ? '⚠️【此簡報尚未指定接收人員，系統自動轉傳管理員】\n'
+              : `⚠️【指定人員（${unboundTargets.join('、')}）尚未綁定 LINE，系統自動轉傳管理員】\n`;
+            splitLineMessageChunks(warnHeader + text).forEach(chunk => {
+              outboundMessages.push({
+                targetLineIds: effectiveAdminUserIds,
+                recipientName: "管理員 (指定人員未綁定備援)",
+                text: chunk
+              });
+            });
+          }
+        }
+      } else {
+        if (effectiveAdminUserIds.length > 0) {
+          const text = renderCustomBriefingTemplate(Object.assign({}, renderOptsBase, {
+            orders: scopedOrders,
+            missingCustomers: missingIncluded
+          }));
+          if (text) {
+            splitLineMessageChunks(text).forEach(chunk => {
+              outboundMessages.push({
+                targetLineIds: effectiveAdminUserIds,
+                recipientName: adminUserIds.length > 0 ? "預設管理員 (客製化標籤模板)" : "管理員帳號備援 (客製化標籤模板)",
+                text: chunk
+              });
+            });
+          }
+        }
+      }
+    } else {
+      // 標準三段式簡報
+      let missingWatchlistCustomers = [];
+      if (briefing.includeWatchlistMissingCheck !== false) {
+        missingWatchlistCustomers = customers.filter(c => {
+          if (!c.isWatchlist || c.isArchived || c.isPaused) return false;
+          if (briefing.watchlistMissingOnlyRegular !== false) {
+            const term = String(c.paymentTerm || 'regular').toLowerCase();
+            if (term === 'occasional' || term === 'adhoc') return false;
+          }
+          const offDays = Array.isArray(c._offDaysNum) ? c._offDaysNum : [];
+          const holidayDates = Array.isArray(c._holidayDatesNorm) ? c._holidayDatesNorm : [];
+          const isOff = offDays.includes(currentDayNum) || holidayDates.includes(todayStr);
+          if (isOff) return false;
+          return !orderedCustNamesLowerSet.has(String(c.name || '').trim().toLowerCase());
+        });
+      }
+
+      // 核心規範：今日完全無有效配送訂單（0 筆）時不傳送 LINE，必須寫入執行日誌！
+      if (todayOrders.length === 0) {
+        const diag = [];
+        if (missingWatchlistCustomers.length > 0) {
+          diag.push(`備註：有 ${missingWatchlistCustomers.length} 家盯哨店家今日尚未訂貨（${missingWatchlistCustomers.slice(0, 5).map(c => c.name).join('、')}）`);
+        } else {
+          diag.push(`今日全廠 0 筆有效配送訂單，且無盯哨店家異常`);
+        }
+        allResults.push(returnSkip(`今日（${titleDate}）無有效配送訂單（未發送 LINE，已記錄於執行日誌）`, {
+          customersEvaluated: customers.length,
+          customersMatched: 0,
+          ordersMatched: 0,
+          diagnosticBreakdown: diag
+        }));
+        continue;
+      }
+
+      if (groupBy === 'BY_DRIVER') {
+        const driverGroups = {};
+        const unassignedOrders = [];
+        const unboundDriverNames = [];
+
+        todayOrders.forEach(o => {
+          const aId = String(o.assignedTo || '').trim();
+          const staffObj = aId ? staffMap[aId.toLowerCase()] : null;
+          const lineId = (staffObj && staffObj.line_user_id) || (aId ? getStaffLineId(aId) : null);
+          if (aId && lineId) {
+            if (!driverGroups[aId]) {
+              driverGroups[aId] = {
+                staffName: o.assignedName || (staffObj && staffObj.name) || aId,
+                lineId: lineId,
+                orders: []
+              };
+            }
+            driverGroups[aId].orders.push(o);
+          } else {
+            if (aId) {
+              const dName = o.assignedName || (staffObj && staffObj.name) || aId;
+              if (!unboundDriverNames.includes(dName)) unboundDriverNames.push(dName);
+            }
+            unassignedOrders.push(o);
+          }
+        });
+
+        Object.values(driverGroups).forEach(g => {
+          const text = buildThreeSectionBriefingText({
+            titleDate,
+            subHeader: `👤 負責司機：${g.staffName}`,
+            orders: g.orders,
+            customerByNameMap,
+            groupBy: 'BY_DRIVER',
+            includeItemTotals: briefing.includeItemTotals !== false,
+            includeTripInfo: briefing.includeTripInfo === true,
+            includeDeliveryTime: briefing.includeDeliveryTime === true,
+            missingWatchlistCustomers: []
+          });
           splitLineMessageChunks(text).forEach(chunk => {
             outboundMessages.push({
               targetLineIds: [g.lineId],
@@ -4942,50 +5785,81 @@ function runDailyBriefingCheck(isDryRun = false, forceRun = false, overrideConfi
               text: chunk
             });
           });
-        }
-      });
+        });
 
-      const shouldSendAdminMonitor =
-        adminUserIds.length > 0 &&
-        ((unassignedOrders.length > 0 && briefing.fallbackToAdminIfUnassigned !== false) ||
-          (scopedOrders.length === 0 && briefing.emptyStoreBehavior === 'SHOW_NO_ORDER') ||
-          missingIncluded.length > 0);
+        const shouldSendAdminMonitor =
+          effectiveAdminUserIds.length > 0 &&
+          ((unassignedOrders.length > 0 && (briefing.fallbackToAdminIfUnassigned !== false || Object.keys(driverGroups).length === 0)) ||
+            missingWatchlistCustomers.length > 0);
 
-      if (shouldSendAdminMonitor) {
-        const adminOrders = briefing.fallbackToAdminIfUnassigned !== false ? unassignedOrders : [];
-        const adminText = renderCustomBriefingTemplate(Object.assign({}, renderOptsBase, {
-          orders: adminOrders,
-          missingCustomers: missingIncluded
-        }));
-        if (adminText) {
-          splitLineMessageChunks(adminText).forEach(chunk => {
+        if (shouldSendAdminMonitor) {
+          const adminOrders = (briefing.fallbackToAdminIfUnassigned !== false || Object.keys(driverGroups).length === 0)
+            ? unassignedOrders
+            : [];
+          const text = buildThreeSectionBriefingText({
+            titleDate,
+            subHeader: '🛡️ 內勤／管理員監控摘要',
+            orders: adminOrders,
+            customerByNameMap,
+            groupBy: 'BY_TRIP',
+            includeItemTotals: briefing.includeItemTotals !== false,
+            includeTripInfo: briefing.includeTripInfo === true,
+            includeDeliveryTime: briefing.includeDeliveryTime === true,
+            missingWatchlistCustomers,
+            unscheduledNotice: adminOrders.length > 0
+              ? `⚠️ 以下 ${adminOrders.length} 筆訂單尚未指派司機或司機未綁定 LINE：`
+              : ''
+          });
+          splitLineMessageChunks(text).forEach(chunk => {
             outboundMessages.push({
-              targetLineIds: adminUserIds,
-              recipientName: "管理員 (監控／未指派補送)",
+              targetLineIds: effectiveAdminUserIds,
+              recipientName: adminUserIds.length > 0 ? "管理員 (監控／未指派補送)" : "管理員帳號備援 (未設預設 ID)",
               text: chunk
             });
           });
         }
-      }
-    } else if (groupBy === 'SPECIFIC_STAFF') {
-      const staffIds = Array.isArray(briefing.targetStaffIds) ? briefing.targetStaffIds : [];
-      const resolvedLineIds = [];
-      const resolvedNames = [];
-      staffIds.forEach(sId => {
-        const staffObj = staffMap[String(sId).trim().toLowerCase()];
-        const lid = (staffObj && staffObj.line_user_id) || getStaffLineId(sId);
-        if (lid) {
-          if (!resolvedLineIds.includes(lid)) resolvedLineIds.push(lid);
-          resolvedNames.push(staffObj ? staffObj.name : sId);
-        }
-      });
 
-      if (resolvedLineIds.length > 0) {
-        const text = renderCustomBriefingTemplate(Object.assign({}, renderOptsBase, {
-          orders: scopedOrders,
-          missingCustomers: missingIncluded
-        }));
-        if (text) {
+        if (outboundMessages.length === 0) {
+          const diag = [];
+          if (unboundDriverNames.length > 0) diag.push(`司機尚未綁定 LINE：${unboundDriverNames.join('、')}`);
+          if (unassignedOrders.length > 0) diag.push(`尚有 ${unassignedOrders.length} 筆訂單未指派司機`);
+          if (effectiveAdminUserIds.length === 0) diag.push(`系統「預設 LINE User ID」及管理員帳號均未綁定 LINE`);
+          allResults.push(returnSkip("今日有訂單但無任何可接收 LINE 的司機或管理員", {
+            customersEvaluated: statsEvaluated,
+            customersMatched: statsMatchedCust,
+            ordersMatched: statsMatchedOrders,
+            diagnosticBreakdown: diag
+          }));
+          continue;
+        }
+      } else if (groupBy === 'SPECIFIC_STAFF') {
+        const staffIds = Array.isArray(briefing.targetStaffIds) ? briefing.targetStaffIds : [];
+        const resolvedLineIds = [];
+        const resolvedNames = [];
+        const unboundTargets = [];
+        staffIds.forEach(sId => {
+          const staffObj = staffMap[String(sId).trim().toLowerCase()];
+          const lid = (staffObj && staffObj.line_user_id) || getStaffLineId(sId);
+          if (lid) {
+            if (!resolvedLineIds.includes(lid)) resolvedLineIds.push(lid);
+            resolvedNames.push(staffObj ? staffObj.name : sId);
+          } else {
+            unboundTargets.push(staffObj ? staffObj.name : sId);
+          }
+        });
+
+        if (resolvedLineIds.length > 0) {
+          const text = buildThreeSectionBriefingText({
+            titleDate,
+            subHeader: `👥 指定接收：${resolvedNames.join('、')}`,
+            orders: todayOrders,
+            customerByNameMap,
+            groupBy: 'BY_TRIP',
+            includeItemTotals: briefing.includeItemTotals !== false,
+            includeTripInfo: briefing.includeTripInfo === true,
+            includeDeliveryTime: briefing.includeDeliveryTime === true,
+            missingWatchlistCustomers
+          });
           splitLineMessageChunks(text).forEach(chunk => {
             outboundMessages.push({
               targetLineIds: resolvedLineIds,
@@ -4993,248 +5867,131 @@ function runDailyBriefingCheck(isDryRun = false, forceRun = false, overrideConfi
               text: chunk
             });
           });
-        }
-      }
-    } else {
-      if (adminUserIds.length > 0) {
-        const text = renderCustomBriefingTemplate(Object.assign({}, renderOptsBase, {
-          orders: scopedOrders,
-          missingCustomers: missingIncluded
-        }));
-        if (text) {
+        } else if (effectiveAdminUserIds.length > 0) {
+          const text = buildThreeSectionBriefingText({
+            titleDate,
+            subHeader: staffIds.length === 0
+              ? '⚠️ 尚未指定接收人員（自動轉傳管理員）'
+              : `⚠️ 指定人員（${unboundTargets.join('、')}）未綁定 LINE（自動轉傳管理員）`,
+            orders: todayOrders,
+            customerByNameMap,
+            groupBy: 'BY_TRIP',
+            includeItemTotals: briefing.includeItemTotals !== false,
+            includeTripInfo: briefing.includeTripInfo === true,
+            includeDeliveryTime: briefing.includeDeliveryTime === true,
+            missingWatchlistCustomers
+          });
           splitLineMessageChunks(text).forEach(chunk => {
             outboundMessages.push({
-              targetLineIds: adminUserIds,
-              recipientName: "預設管理員 (客製化標籤模板)",
+              targetLineIds: effectiveAdminUserIds,
+              recipientName: "管理員 (指定人員未綁定備援)",
+              text: chunk
+            });
+          });
+        }
+      } else {
+        // BY_TRIP：依車趟彙整發送給預設管理員/群組
+        if (effectiveAdminUserIds.length > 0) {
+          const text = buildThreeSectionBriefingText({
+            titleDate,
+            subHeader: '🚚 全廠依車趟出車總表',
+            orders: todayOrders,
+            customerByNameMap,
+            groupBy: 'BY_TRIP',
+            includeItemTotals: briefing.includeItemTotals !== false,
+            includeTripInfo: briefing.includeTripInfo === true,
+            includeDeliveryTime: briefing.includeDeliveryTime === true,
+            missingWatchlistCustomers
+          });
+          splitLineMessageChunks(text).forEach(chunk => {
+            outboundMessages.push({
+              targetLineIds: effectiveAdminUserIds,
+              recipientName: adminUserIds.length > 0 ? "預設管理員 (全車趟總表)" : "管理員帳號備援 (全車趟總表)",
               text: chunk
             });
           });
         }
       }
     }
-  } else {
-    // 標準三段式簡報
-    let missingWatchlistCustomers = [];
-    if (briefing.includeWatchlistMissingCheck !== false) {
-      missingWatchlistCustomers = customers.filter(c => {
-        if (!c.isWatchlist || c.isArchived || c.isPaused) return false;
-        if (briefing.watchlistMissingOnlyRegular !== false) {
-          const term = String(c.paymentTerm || 'regular').toLowerCase();
-          if (term === 'occasional' || term === 'adhoc') return false;
-        }
-        const isOff = (Array.isArray(c.offDays) && c.offDays.includes(currentDayNum)) ||
-                      (Array.isArray(c.holidayDates) && c.holidayDates.includes(todayStr));
-        if (isOff) return false;
-        return !orderedCustNamesSet.has(String(c.name || '').trim());
-      });
-    }
 
-    if (todayOrders.length === 0 && missingWatchlistCustomers.length === 0) {
-      allResults.push(returnSkip("今日尚無有效配送訂單，且無漏單盯哨異常", { customersEvaluated: customers.length, customersMatched: 0, ordersMatched: 0 }));
+    if (outboundMessages.length === 0) {
+      allResults.push(returnSkip("無可用的 LINE 接收對象（請確認預設管理員 User ID 或司機 LINE 綁定）", {
+        customersEvaluated: statsEvaluated,
+        customersMatched: statsMatchedCust,
+        ordersMatched: statsMatchedOrders,
+        diagnosticBreakdown: ["預設 LINE User ID 為空，且無任何管理員或指派司機綁定 LINE"]
+      }));
       continue;
     }
 
-    if (groupBy === 'BY_DRIVER') {
-      const driverGroups = {};
-      const unassignedOrders = [];
-
-      todayOrders.forEach(o => {
-        const aId = String(o.assignedTo || '').trim();
-        const staffObj = aId ? staffMap[aId.toLowerCase()] : null;
-        const lineId = staffObj?.line_user_id || (aId ? getStaffLineId(aId) : null);
-        if (aId && lineId) {
-          if (!driverGroups[aId]) {
-            driverGroups[aId] = {
-              staffName: o.assignedName || staffObj?.name || aId,
-              lineId: lineId,
-              orders: []
-            };
-          }
-          driverGroups[aId].orders.push(o);
-        } else {
-          unassignedOrders.push(o);
-        }
-      });
-
-      Object.values(driverGroups).forEach(g => {
-        const text = buildThreeSectionBriefingText({
-          titleDate,
-          subHeader: `👤 負責司機：${g.staffName}`,
-          orders: g.orders,
-          customerByNameMap,
-          groupBy: 'BY_DRIVER',
-          includeItemTotals: briefing.includeItemTotals !== false,
-          includeTripInfo: briefing.includeTripInfo === true,
-          includeDeliveryTime: briefing.includeDeliveryTime === true,
-          missingWatchlistCustomers: [] // 司機只看自己要送的貨，無單檢查統一給內勤/管理員
-        });
-        splitLineMessageChunks(text).forEach(chunk => {
-          outboundMessages.push({
-            targetLineIds: [g.lineId],
-            recipientName: `${g.staffName} (司機)`,
-            text: chunk
-          });
-        });
-      });
-
-      const shouldSendAdminMonitor =
-        adminUserIds.length > 0 &&
-        ((unassignedOrders.length > 0 && briefing.fallbackToAdminIfUnassigned !== false) || missingWatchlistCustomers.length > 0);
-
-      if (shouldSendAdminMonitor) {
-        const text = buildThreeSectionBriefingText({
-          titleDate,
-          subHeader: '🛡️ 內勤／管理員監控摘要',
-          orders: briefing.fallbackToAdminIfUnassigned !== false ? unassignedOrders : [],
-          customerByNameMap,
-          groupBy: 'BY_TRIP',
-          includeItemTotals: briefing.includeItemTotals !== false,
-          includeTripInfo: briefing.includeTripInfo === true,
-          includeDeliveryTime: briefing.includeDeliveryTime === true,
-          missingWatchlistCustomers,
-          unscheduledNotice: unassignedOrders.length > 0 && briefing.fallbackToAdminIfUnassigned !== false
-            ? `⚠️ 以下 ${unassignedOrders.length} 筆訂單尚未指派司機或司機未綁定 LINE：`
-            : ''
-        });
-        splitLineMessageChunks(text).forEach(chunk => {
-          outboundMessages.push({
-            targetLineIds: adminUserIds,
-            recipientName: "管理員 (監控／未指派補送)",
-            text: chunk
-          });
-        });
-      }
-    } else if (groupBy === 'SPECIFIC_STAFF') {
-      const staffIds = Array.isArray(briefing.targetStaffIds) ? briefing.targetStaffIds : [];
-      const resolvedLineIds = [];
-      const resolvedNames = [];
-      staffIds.forEach(sId => {
-        const staffObj = staffMap[String(sId).trim().toLowerCase()];
-        const lid = (staffObj && staffObj.line_user_id) || getStaffLineId(sId);
-        if (lid) {
-          if (!resolvedLineIds.includes(lid)) resolvedLineIds.push(lid);
-          resolvedNames.push(staffObj ? staffObj.name : sId);
-        }
-      });
-
-      if (resolvedLineIds.length > 0) {
-        const text = buildThreeSectionBriefingText({
-          titleDate,
-          subHeader: `👥 指定接收：${resolvedNames.join('、')}`,
-          orders: todayOrders,
-          customerByNameMap,
-          groupBy: 'BY_TRIP',
-          includeItemTotals: briefing.includeItemTotals !== false,
-          includeTripInfo: briefing.includeTripInfo === true,
-          includeDeliveryTime: briefing.includeDeliveryTime === true,
-          missingWatchlistCustomers
-        });
-        splitLineMessageChunks(text).forEach(chunk => {
-          outboundMessages.push({
-            targetLineIds: resolvedLineIds,
-            recipientName: `指定用戶：${resolvedNames.join('、')}`,
-            text: chunk
-          });
-        });
-      }
-    } else {
-      // BY_TRIP：依車趟彙整發送給預設管理員/群組
-      if (adminUserIds.length > 0) {
-        const text = buildThreeSectionBriefingText({
-          titleDate,
-          subHeader: '🚚 全廠依車趟出車總表',
-          orders: todayOrders,
-          customerByNameMap,
-          groupBy: 'BY_TRIP',
-          includeItemTotals: briefing.includeItemTotals !== false,
-          includeTripInfo: briefing.includeTripInfo === true,
-          includeDeliveryTime: briefing.includeDeliveryTime === true,
-          missingWatchlistCustomers
-        });
-        splitLineMessageChunks(text).forEach(chunk => {
-          outboundMessages.push({
-            targetLineIds: adminUserIds,
-            recipientName: "預設管理員 (全車趟總表)",
-            text: chunk
-          });
-        });
-      }
-    }
-  }
-
-  if (outboundMessages.length === 0) {
-    allResults.push(returnSkip("無可用的 LINE 接收對象或模板替換後為空（請確認管理員 User ID、司機 LINE 綁定與模板內容）", {
+    const uniqueRecipientNames = Array.from(new Set(outboundMessages.map(m => m.recipientName)));
+    const trace = {
+      step: "SENT",
+      targetDatesText: titleDate,
+      currentHour: currentHourInt,
+      todayTotalOrders: todayOrders.length,
       customersEvaluated: statsEvaluated,
       customersMatched: statsMatchedCust,
-      ordersMatched: statsMatchedOrders
-    }));
-    continue;
-  }
+      ordersMatched: statsMatchedOrders,
+      driverPushCount: uniqueRecipientNames.length,
+      recipients: uniqueRecipientNames.join('、'),
+      ...(isCatchUpRun ? { catchUpFromMissedHour: true } : {}),
+      previewSamples: outboundMessages.slice(0, 5).map(m => ({
+        recipientName: m.recipientName,
+        previewText: m.text
+      }))
+    };
 
-  const uniqueRecipientNames = Array.from(new Set(outboundMessages.map(m => m.recipientName)));
-  const trace = {
-    step: "SENT",
-    customersEvaluated: statsEvaluated,
-    customersMatched: statsMatchedCust,
-    ordersMatched: statsMatchedOrders,
-    driverPushCount: uniqueRecipientNames.length,
-    recipients: uniqueRecipientNames.join('、'),
-    previewSamples: outboundMessages.slice(0, 5).map(m => ({
-      recipientName: m.recipientName,
-      previewText: m.text
-    }))
-  };
-
-  if (!isDryRun) {
-    const requests = outboundMessages.map(msg => {
-      const ids = msg.targetLineIds;
-      const endpoint = ids.length === 1
-        ? "https://api.line.me/v2/bot/message/push"
-        : "https://api.line.me/v2/bot/message/multicast";
-      return {
-        url: endpoint,
-        method: "post",
-        contentType: "application/json",
-        headers: { "Authorization": "Bearer " + channelToken },
-        payload: JSON.stringify({
-          to: ids.length === 1 ? ids[0] : ids,
-          messages: [{ type: "text", text: msg.text }]
-        }),
-        muteHttpExceptions: true
-      };
-    });
-
-    try {
-      const responses = UrlFetchApp.fetchAll(requests);
-      const errors = [];
-      responses.forEach(res => {
-        if (res.getResponseCode() !== 200) {
-          errors.push(`HTTP ${res.getResponseCode()}: ${res.getContentText()}`);
-        }
+    if (!isDryRun) {
+      const requests = outboundMessages.map(msg => {
+        const ids = msg.targetLineIds;
+        const endpoint = ids.length === 1
+          ? "https://api.line.me/v2/bot/message/push"
+          : "https://api.line.me/v2/bot/message/multicast";
+        return {
+          url: endpoint,
+          method: "post",
+          contentType: "application/json",
+          headers: { "Authorization": "Bearer " + channelToken },
+          payload: JSON.stringify({
+            to: ids.length === 1 ? ids[0] : ids,
+            messages: [{ type: "text", text: msg.text }]
+          }),
+          muteHttpExceptions: true
+        };
       });
 
-      const ts = Utilities.formatDate(new Date(), timeZone, "yyyy-MM-dd HH:mm:ss");
-      if (errors.length === 0) {
-        if (!forceRun) {
-          try { scriptCache.put(cacheKey, "1", 3600); } catch (e) {}
+      try {
+        const responses = UrlFetchApp.fetchAll(requests);
+        const errors = [];
+        responses.forEach(res => {
+          if (res.getResponseCode() !== 200) {
+            errors.push(`HTTP ${res.getResponseCode()}: ${res.getContentText()}`);
+          }
+        });
+
+        if (errors.length === 0) {
+          if (!forceRun) {
+            try {
+              scriptCache.put(cacheKey, "1", 3600);
+              scriptCache.put(sentTodayKey, "1", 21600);
+            } catch (e) {}
+          }
+          appendBriefingLog(forceRun ? "MANUAL_TEST" : "SYSTEM_CRON", bId, bName, "SUCCESS", trace);
+          allResults.push({ ruleId: bId, ruleName: bName, status: "SUCCESS", details: trace });
+        } else {
+          const errTrace = Object.assign({}, trace, { Error: errors.join(' | ') });
+          appendBriefingLog(forceRun ? "MANUAL_TEST" : "SYSTEM_CRON", bId, bName, "ERROR", errTrace);
+          allResults.push({ ruleId: bId, ruleName: bName, status: "ERROR", details: errTrace });
         }
-        try {
-          getNotificationLogSheet().appendRow([ts, forceRun ? "MANUAL_TEST" : "SYSTEM_CRON", bId, bName, "SUCCESS", JSON.stringify(trace)]);
-        } catch (e) {}
-        allResults.push({ ruleId: bId, ruleName: bName, status: "SUCCESS", details: trace });
-      } else {
-        const errTrace = Object.assign({}, trace, { Error: errors.join(' | ') });
-        try {
-          getNotificationLogSheet().appendRow([ts, forceRun ? "MANUAL_TEST" : "SYSTEM_CRON", bId, bName, "ERROR", JSON.stringify(errTrace)]);
-        } catch (e) {}
+      } catch (err) {
+        const errTrace = Object.assign({}, trace, { Error: err.toString() });
+        appendBriefingLog(forceRun ? "MANUAL_TEST" : "SYSTEM_CRON", bId, bName, "ERROR", errTrace);
         allResults.push({ ruleId: bId, ruleName: bName, status: "ERROR", details: errTrace });
       }
-    } catch (err) {
-      allResults.push({ ruleId: bId, ruleName: bName, status: "ERROR", details: Object.assign({}, trace, { Error: err.toString() }) });
+    } else {
+      allResults.push({ ruleId: bId, ruleName: bName, status: "SUCCESS", details: trace });
     }
-  } else {
-    allResults.push({ ruleId: bId, ruleName: bName, status: "SUCCESS", details: trace });
-  }
   } // end activeCandidates loop
 
   return allResults;
@@ -6047,14 +6804,15 @@ function handleLineWebhook(payload) {
       // A. 查詢自己的 LINE User ID
       if (text === "查ID" || text === "我的ID" || text === "id" || text === "ID") {
         cache.remove("LINE_WIZARD_" + userId);
-        replyPayload = "您的 LINE User ID 是：\n" + userId + "\n\n💡 若要綁定系統帳號，請輸入：\n#綁定 您的工號\n（例如：#綁定 staff3）";
+        replyPayload = "您的 LINE User ID 是：\n" + userId + "\n\n🔒 安全綁定：請向管理員取得一次性綁定碼，並輸入：\n#綁定 工號 驗證碼\n（或由管理員於後台直接配置）";
       }
-      // B. 司機/同仁自助綁定工號 (#綁定 工號 或 #bind 工號)
-      else if (/^(?:#?綁定|#?bind)\s*([a-zA-Z0-9_\-]+)$/i.test(text)) {
+      // B. 司機/同仁自助綁定工號 (#綁定 工號 驗證碼 或 #bind 工號 驗證碼)
+      else if (/^(?:#?綁定|#?bind)\s+([a-zA-Z0-9_\-]+)(?:\s+([a-zA-Z0-9_\-]+))?$/i.test(text)) {
         cache.remove("LINE_WIZARD_" + userId);
-        const match = text.match(/^(?:#?綁定|#?bind)\s*([a-zA-Z0-9_\-]+)$/i);
+        const match = text.match(/^(?:#?綁定|#?bind)\s+([a-zA-Z0-9_\-]+)(?:\s+([a-zA-Z0-9_\-]+))?$/i);
         const targetStaffId = match ? match[1].trim() : '';
-        const bindResult = handleLineSelfBind(userId, targetStaffId);
+        const bindCode = match && match[2] ? match[2].trim() : '';
+        const bindResult = handleLineSelfBind(userId, targetStaffId, { bindCode });
         if (bindResult.success) {
           const boundUser = getUserByLineId(userId);
           replyPayload = [
@@ -6065,7 +6823,7 @@ function handleLineWebhook(payload) {
             buildLineControlMenuMessage(boundUser)
           ];
         } else {
-          replyPayload = `❌ 綁定失敗：${bindResult.error || "查無此工號，請確認工號是否正確（例如：#綁定 staff3）"}`;
+          replyPayload = `❌ 綁定失敗：${bindResult.error || "請向管理員取得一次性綁定碼，並輸入：#綁定 工號 綁定碼"}`;
         }
       }
       // C. 喚醒控制主面板 (「選單 / menu / 控制 / 操作 / 面板 / 按鈕 / 0」)
@@ -9404,6 +10162,7 @@ function generateToken(payloadOrDeviceId, arg2, arg3, arg4) {
       name: String(payloadOrDeviceId.name || payloadOrDeviceId.displayName || '使用者').trim(),
       role: String(payloadOrDeviceId.role || 'staff').trim().toLowerCase(),
       dId: String(payloadOrDeviceId.dId || payloadOrDeviceId.deviceId || '').trim(),
+      tv: Number(payloadOrDeviceId.tv || 1),
       exp: payloadOrDeviceId.exp || (Date.now() + (7 * 24 * 60 * 60 * 1000))
     };
   } else {
@@ -9419,6 +10178,7 @@ function generateToken(payloadOrDeviceId, arg2, arg3, arg4) {
       dId: deviceId,
       role: role || "staff",
       name: name || "使用者",
+      tv: 1,
       exp: Date.now() + (30 * 24 * 60 * 60 * 1000)
     };
   }
@@ -9428,6 +10188,56 @@ function generateToken(payloadOrDeviceId, arg2, arg3, arg4) {
   const secret = getJwtSecret();
   const signature = Utilities.computeHmacSha256Signature(header + "." + payload, secret);
   return header + "." + payload + "." + Utilities.base64EncodeWebSafe(signature);
+}
+
+function getUsersAuthStateMap_() {
+  const cache = CacheService.getScriptCache();
+  const cacheKey = "USER_AUTH_STATE_CACHE_V1";
+  try {
+    const cached = cache.get(cacheKey);
+    if (cached) return JSON.parse(cached);
+  } catch (e) {}
+
+  const map = {};
+  try {
+    const sheet = SS.getSheetByName("Users") || SS.getSheetByName("USERS") || SS.getSheetByName("使用者");
+    if (sheet && sheet.getLastRow() > 1) {
+      const values = sheet.getDataRange().getValues();
+      const headers = values[0];
+      const idIdx = findHeaderIndex(headers, ["user_id", "userid", "id", "使用者id", "工號", "編號", "代號"]);
+      const userIdx = findHeaderIndex(headers, ["username", "user", "帳號", "登入帳號", "使用者名稱"]);
+      const nameIdx = findHeaderIndex(headers, ["name", "display_name", "displayname", "姓名", "顯示姓名", "同仁姓名", "員工姓名"]);
+      const roleIdx = findHeaderIndex(headers, ["role", "職位", "角色", "職務", "職級", "職位角色"]);
+      const statusIdx = findHeaderIndex(headers, ["status", "狀態", "帳號狀態", "啟用狀態"]);
+      const tvIdx = findHeaderIndex(headers, ["token_version", "tokenversion", "憑證版本"]);
+
+      for (let i = 1; i < values.length; i++) {
+        const row = values[i];
+        const rawId = idIdx !== -1 ? String(row[idIdx] || '').trim() : '';
+        const rawUser = userIdx !== -1 ? String(row[userIdx] || '').trim() : '';
+        if (!rawId && !rawUser) continue;
+        const rawRole = roleIdx !== -1 && String(row[roleIdx] || '').trim() ? String(row[roleIdx]).trim().toLowerCase() : 'staff';
+        const state = {
+          status: statusIdx !== -1 ? String(row[statusIdx] || '').trim().toUpperCase() : 'ACTIVE',
+          role: RBAC_VALID_ROLES.includes(rawRole) ? rawRole : 'staff',
+          name: nameIdx !== -1 ? String(row[nameIdx] || '').trim() : (rawUser || rawId),
+          tv: tvIdx !== -1 ? Number(row[tvIdx] || 1) : 1
+        };
+        if (rawId) map[rawId.toLowerCase()] = state;
+        if (rawUser) map[rawUser.toLowerCase()] = state;
+      }
+    }
+    cache.put(cacheKey, JSON.stringify(map), 60);
+  } catch (e) {
+    console.warn("getUsersAuthStateMap_ error:", e);
+  }
+  return map;
+}
+
+function invalidateUsersAuthStateCache_() {
+  try {
+    CacheService.getScriptCache().remove("USER_AUTH_STATE_CACHE_V1");
+  } catch (e) {}
 }
 
 function verifyToken(token) {
@@ -9467,6 +10277,29 @@ function verifyTokenAndGetPayload(token, fallbackKey) {
     const payloadBytes = Utilities.base64DecodeWebSafe(parts[1]);
     const payloadObj = JSON.parse(Utilities.newBlob(payloadBytes).getDataAsString());
     if (new Date().getTime() > payloadObj.exp) return null;
+
+    // 4. 即時狀態、角色與 Token 版本檢查（停用/降級/重設密碼/強制登出會立即失效）
+    const uid = String(payloadObj.userId || '').trim().toLowerCase();
+    const uname = String(payloadObj.username || '').trim().toLowerCase();
+    const tokenTv = Number(payloadObj.tv || 1);
+    const authMap = getUsersAuthStateMap_();
+    const live = (uid && authMap[uid]) || (uname && authMap[uname]) || null;
+
+    if (live) {
+      if (live.status === 'DISABLED' || live.status === 'FALSE' || live.status === 'DELETED') {
+        return null;
+      }
+      if (tokenTv < Number(live.tv || 1)) {
+        return null;
+      }
+      payloadObj.role = live.role;
+      if (live.name) payloadObj.name = live.name;
+    } else if (uid === 'admin') {
+      const adminTv = Number(PropertiesService.getScriptProperties().getProperty("ADMIN_TOKEN_VERSION") || 1);
+      if (tokenTv < adminTv) {
+        return null;
+      }
+    }
     
     return payloadObj;
   } catch(e) {
@@ -9475,20 +10308,9 @@ function verifyTokenAndGetPayload(token, fallbackKey) {
 }
 
 function checkUserStatus(userId) {
-  const sheet = SS.getSheetByName("Users") || SS.getSheetByName("USERS") || SS.getSheetByName("使用者");
-  if (!sheet || sheet.getLastRow() <= 1) return null;
-  const values = sheet.getDataRange().getValues();
-  const headers = values[0].map(h => String(h || '').trim());
-  const idIdx = headers.findIndex(h => ["user_id", "userId", "ID", "使用者ID", "編號"].includes(h));
-  const statusIdx = headers.findIndex(h => ["status", "Status", "狀態", "帳號狀態"].includes(h));
-  if (idIdx === -1 || statusIdx === -1) return null;
-
-  for (let i = 1; i < values.length; i++) {
-    if (String(values[i][idIdx]).trim() === String(userId).trim()) {
-      return String(values[i][statusIdx]).trim().toUpperCase();
-    }
-  }
-  return null;
+  const authMap = getUsersAuthStateMap_();
+  const live = authMap[String(userId || '').trim().toLowerCase()];
+  return live ? live.status : null;
 }
 
 function handleGetOrders(user) {
@@ -9503,7 +10325,7 @@ function findHeaderIndex(headers, candidates) {
 
 function handleGetStaffList(user) {
   const role = user ? String(user.role || '').toLowerCase() : '';
-  if (role !== 'admin' && role !== 'manager') {
+  if (!hasPermission(role, 'assign_order') && !hasPermission(role, 'manage_users') && !hasPermission(role, 'manage_notifications')) {
     return { success: false, error: "權限不足：無權取得員工名單" };
   }
   
@@ -9573,14 +10395,14 @@ function handleGetStaffList(user) {
 
 function handleGetAllUsers(user) {
   const role = user ? String(user.role || '').toLowerCase() : '';
-  if (role !== 'admin' && role !== 'manager') {
-    return { success: false, error: "FORBIDDEN: 僅最高管理員有權查閱完整使用者名單" };
+  if (!hasPermission(role, 'manage_users') && !hasPermission(role, 'manage_notifications') && !hasPermission(role, 'assign_order')) {
+    return { success: false, error: "FORBIDDEN: 無權查閱使用者名單" };
   }
 
   const list = [];
   const seenUserIds = new Set();
 
-  // 1. 優先從 Users 工作表讀取完整名單
+  // 1. 優先從 Users 工作表讀取完整名單（排除已軟刪除帳號）
   const sheet = SS.getSheetByName("Users") || SS.getSheetByName("USERS") || SS.getSheetByName("使用者");
   if (sheet && sheet.getLastRow() > 1) {
     const values = sheet.getDataRange().getValues();
@@ -9591,49 +10413,61 @@ function handleGetAllUsers(user) {
     const statusIdx = findHeaderIndex(headers, ["status", "狀態", "帳號狀態", "啟用狀態"]);
     const nameIdx = findHeaderIndex(headers, ["name", "display_name", "displayname", "姓名", "顯示姓名", "同仁姓名", "員工姓名"]);
     const lineIdx = findHeaderIndex(headers, ["line_user_id", "lineuserid", "line_id", "lineid", "line綁定id", "line"]);
+    const lastActiveIdx = findHeaderIndex(headers, ["last_active", "lastactive", "最後上線", "最後登入"]);
+    const tvIdx = findHeaderIndex(headers, ["token_version", "tokenversion", "憑證版本"]);
 
     for (let i = 1; i < values.length; i++) {
       const row = values[i];
       const rawId = idIdx !== -1 ? String(row[idIdx] || '').trim() : '';
       const rawUser = userIdx !== -1 ? String(row[userIdx] || '').trim() : '';
-      if (!rawId && !rawUser) continue; // 略過空白列
+      if (!rawId && !rawUser) continue;
+
+      const rawStatus = statusIdx !== -1 ? String(row[statusIdx] || '').trim().toUpperCase() : 'ACTIVE';
+      if (rawStatus === 'DELETED') continue;
+      const status = (rawStatus === 'DISABLED' || rawStatus === 'FALSE') ? 'DISABLED' : 'ACTIVE';
 
       const uId = rawId || rawUser;
-      const rawStatus = statusIdx !== -1 ? String(row[statusIdx] || '').trim().toUpperCase() : 'ACTIVE';
-      const status = (rawStatus === 'DISABLED' || rawStatus === 'FALSE') ? 'DISABLED' : 'ACTIVE';
       const uName = nameIdx !== -1 && String(row[nameIdx] || '').trim() 
         ? String(row[nameIdx]).trim() 
         : (rawUser || `同仁${i}`);
       const lineId = lineIdx !== -1 ? String(row[lineIdx] || '').trim() : '';
+      const rawRole = roleIdx !== -1 && String(row[roleIdx] || '').trim() ? String(row[roleIdx]).trim().toLowerCase() : 'staff';
 
-      seenUserIds.add(uId);
+      seenUserIds.add(uId.toLowerCase());
       list.push({
         userId: uId,
         username: rawUser || uId,
         name: uName,
-        role: roleIdx !== -1 && String(row[roleIdx] || '').trim() ? String(row[roleIdx]).trim().toLowerCase() : 'staff',
+        role: RBAC_VALID_ROLES.includes(rawRole) ? rawRole : 'staff',
         status: status,
-        line_user_id: lineId
+        line_user_id: lineId,
+        lastActive: lastActiveIdx !== -1 ? safeFormatDate(row[lastActiveIdx], "yyyy-MM-dd HH:mm") : '',
+        tokenVersion: tvIdx !== -1 ? Number(row[tvIdx] || 1) : 1,
+        source: 'USERS'
       });
     }
   }
 
-  // 2. 補充 ACCOUNTS 既有人員
+  // 2. 補充 ACCOUNTS 舊版相容人員（標記 source='ACCOUNTS' 供管理介面辨識）
   const accSheet = SS.getSheetByName("ACCOUNTS");
   if (accSheet && accSheet.getLastRow() > 1) {
     const accs = getSheetData(accSheet);
     accs.forEach((a, idx) => {
       const aId = String(a.ID || a.id || a.Name || `A_${idx}`).trim();
-      if (!seenUserIds.has(aId)) {
-        seenUserIds.add(aId);
+      if (!seenUserIds.has(aId.toLowerCase())) {
+        seenUserIds.add(aId.toLowerCase());
         const isActive = String(a.IsActive || 'TRUE').trim().toUpperCase() === 'TRUE';
+        const rawRole = String(a.Role || 'staff').trim().toLowerCase();
         list.push({
           userId: aId,
           username: String(a.Name || aId).trim(),
           name: String(a.Name || aId).trim(),
-          role: String(a.Role || 'staff').trim().toLowerCase(),
+          role: RBAC_VALID_ROLES.includes(rawRole) ? rawRole : 'staff',
           status: isActive ? 'ACTIVE' : 'DISABLED',
-          line_user_id: ''
+          line_user_id: '',
+          lastActive: '',
+          tokenVersion: 1,
+          source: 'ACCOUNTS'
         });
       }
     });
@@ -9643,113 +10477,301 @@ function handleGetAllUsers(user) {
 }
 
 function handleSaveUser(data, currentUser) {
-  const role = currentUser ? String(currentUser.role || '').toLowerCase() : '';
-  if (role !== 'admin') {
+  const actorRole = currentUser ? String(currentUser.role || '').toLowerCase() : '';
+  if (actorRole !== 'admin' || !hasPermission(actorRole, 'manage_users')) {
     return { success: false, error: "FORBIDDEN: 僅最高管理員有權維護使用者帳號" };
   }
+
+  const actorId = String((currentUser && currentUser.userId) || '').trim();
+  const actorName = String((currentUser && currentUser.name) || actorId || '管理員').trim();
+  const actionType = String(data.actionType || '').trim().toUpperCase();
 
   let sheet = SS.getSheetByName("Users") || SS.getSheetByName("USERS") || SS.getSheetByName("使用者");
   if (!sheet) {
     sheet = SS.insertSheet("Users");
-    sheet.appendRow(["user_id", "username", "name", "password_hash", "salt", "role", "status", "line_user_id"]);
+    sheet.appendRow(["user_id", "username", "name", "password_hash", "salt", "role", "status", "line_user_id", "token_version", "last_active"]);
     SpreadsheetApp.flush();
   }
+
+  let headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  const ensureCol_ = (aliases, defaultName) => {
+    let idx = findHeaderIndex(headers, aliases);
+    if (idx === -1) {
+      const nextCol = sheet.getLastColumn() + 1;
+      sheet.getRange(1, nextCol).setValue(defaultName);
+      SpreadsheetApp.flush();
+      headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+      idx = nextCol - 1;
+    }
+    return idx;
+  };
+
+  const idIdx = ensureCol_(["user_id", "userid", "id", "使用者id", "工號", "編號", "代號"], "user_id");
+  const userIdx = ensureCol_(["username", "user", "帳號", "登入帳號", "使用者名稱"], "username");
+  const nameIdx = ensureCol_(["name", "display_name", "displayname", "姓名", "顯示姓名", "同仁姓名", "員工姓名"], "name");
+  const hashIdx = ensureCol_(["password_hash", "hash", "password", "密碼雜湊", "密碼hash", "密碼"], "password_hash");
+  const saltIdx = ensureCol_(["salt", "鹽值", "鹽", "密鑰"], "salt");
+  const roleIdx = ensureCol_(["role", "職位", "角色", "職務", "職級", "職位角色"], "role");
+  const statusIdx = ensureCol_(["status", "狀態", "帳號狀態", "啟用狀態"], "status");
+  const lineIdx = ensureCol_(["line_user_id", "lineuserid", "line_id", "lineid", "line綁定id", "line"], "line_user_id");
+  const tvIdx = ensureCol_(["token_version", "tokenversion", "憑證版本"], "token_version");
+  const lastActiveIdx = ensureCol_(["last_active", "lastactive", "最後上線", "最後登入"], "last_active");
 
   const values = sheet.getDataRange().getValues();
-  let headers = values[0];
-
-  // 欄位匹配 (不分大小寫與符號)
-  let idIdx = findHeaderIndex(headers, ["user_id", "userid", "id", "使用者id", "工號", "編號", "代號"]);
-  let userIdx = findHeaderIndex(headers, ["username", "user", "帳號", "登入帳號", "使用者名稱"]);
-  let nameIdx = findHeaderIndex(headers, ["name", "display_name", "displayname", "姓名", "顯示姓名", "同仁姓名", "員工姓名"]);
-  let hashIdx = findHeaderIndex(headers, ["password_hash", "hash", "password", "密碼雜湊", "密碼hash", "密碼"]);
-  let saltIdx = findHeaderIndex(headers, ["salt", "鹽值", "鹽", "密鑰"]);
-  let roleIdx = findHeaderIndex(headers, ["role", "職位", "角色", "職務", "職級", "職位角色"]);
-  let statusIdx = findHeaderIndex(headers, ["status", "狀態", "帳號狀態", "啟用狀態"]);
-  let lineIdx = findHeaderIndex(headers, ["line_user_id", "lineuserid", "line_id", "lineid", "line綁定id", "line"]);
-
-  // 自動補齊 name 欄位標題（若舊表缺少）
-  if (nameIdx === -1) {
-    const nextCol = sheet.getLastColumn() + 1;
-    sheet.getRange(1, nextCol).setValue("name");
-    SpreadsheetApp.flush();
-    headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
-    nameIdx = nextCol - 1;
-  }
-
-  // 自動補齊 line_user_id 欄位標題（若舊表缺少）
-  if (lineIdx === -1) {
-    const nextCol = sheet.getLastColumn() + 1;
-    sheet.getRange(1, nextCol).setValue("line_user_id");
-    SpreadsheetApp.flush();
-    headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
-    lineIdx = nextCol - 1;
-  }
-
   const targetId = String(data.userId || data.username || '').trim();
+  const targetNorm = targetId.toLowerCase();
+
   let foundRow = -1;
+  let foundRowIdx = -1;
   for (let i = 1; i < values.length; i++) {
-    const rowId = idIdx !== -1 ? String(values[i][idIdx] || '').trim() : '';
-    const rowUser = userIdx !== -1 ? String(values[i][userIdx] || '').trim() : '';
-    if ((rowId && rowId === targetId) || (rowUser && rowUser === targetId)) {
+    const rowId = String(values[i][idIdx] || '').trim().toLowerCase();
+    const rowUser = String(values[i][userIdx] || '').trim().toLowerCase();
+    if ((rowId && rowId === targetNorm) || (rowUser && rowUser === targetNorm)) {
       foundRow = i + 1;
+      foundRowIdx = i;
       break;
     }
   }
 
-  if (data.actionType === 'CREATE') {
+  // 計算目前有效的 admin 總數（排除 DELETED / DISABLED）
+  const countActiveAdmins_ = () => {
+    let count = 0;
+    for (let i = 1; i < values.length; i++) {
+      const st = String(values[i][statusIdx] || 'ACTIVE').trim().toUpperCase();
+      const r = String(values[i][roleIdx] || 'staff').trim().toLowerCase();
+      if (r === 'admin' && st !== 'DISABLED' && st !== 'FALSE' && st !== 'DELETED') count++;
+    }
+    return count;
+  };
+
+  // 檢查 LINE User ID 是否已綁定給其他未刪除使用者
+  const isDuplicateLineId_ = (candidateLineId, excludeRowIdx) => {
+    if (!candidateLineId) return null;
+    for (let i = 1; i < values.length; i++) {
+      if (i === excludeRowIdx) continue;
+      const st = String(values[i][statusIdx] || 'ACTIVE').trim().toUpperCase();
+      if (st === 'DELETED') continue;
+      const lid = String(values[i][lineIdx] || '').trim();
+      if (lid && lid === candidateLineId) {
+        return String(values[i][nameIdx] || values[i][idIdx] || '其他同仁').trim();
+      }
+    }
+    return null;
+  };
+
+  const bumpTokenVersion_ = (rowNum, rowIdx) => {
+    const nextTv = Number(values[rowIdx][tvIdx] || 1) + 1;
+    sheet.getRange(rowNum, tvIdx + 1).setValue(nextTv);
+    return nextTv;
+  };
+
+  if (actionType === 'CREATE') {
+    if (!targetId || !String(data.name || '').trim()) {
+      return { success: false, error: "請填寫完整的工號/帳號與姓名" };
+    }
     if (foundRow !== -1) {
       return { success: false, error: "該帳號或工號已存在，無法重複建立" };
     }
-    const salt = Utilities.getUuid().substring(0, 8);
-    const hash = hashPassword(data.password, salt);
+    const newUsername = String(data.username || targetId).trim();
+    const dupUsername = values.slice(1).some(r =>
+      String(r[statusIdx] || 'ACTIVE').trim().toUpperCase() !== 'DELETED' &&
+      String(r[userIdx] || '').trim().toLowerCase() === newUsername.toLowerCase()
+    );
+    if (dupUsername) {
+      return { success: false, error: `登入帳號「${newUsername}」已被使用` };
+    }
+    const newRole = String(data.role || 'staff').trim().toLowerCase();
+    if (!RBAC_VALID_ROLES.includes(newRole)) {
+      return { success: false, error: "無效的角色代碼，僅允許 admin / manager / staff" };
+    }
+    const pwd = String(data.password || '');
+    if (pwd.length < 4) {
+      return { success: false, error: "初始密碼長度至少需 4 碼" };
+    }
+    const newLineId = String(data.line_user_id || data.lineUserId || '').trim();
+    const dupOwner = isDuplicateLineId_(newLineId, -1);
+    if (dupOwner) {
+      return { success: false, error: `此 LINE User ID 已綁定給「${dupOwner}」` };
+    }
 
-    // 動態根據表頭欄位填值，避免欄位順序不同產生錯位
-    const colCount = Math.max(headers.length, 8);
+    const salt = Utilities.getUuid().substring(0, 8);
+    const hash = hashPassword(pwd, salt);
+    const colCount = Math.max(headers.length, 10);
     const newRow = new Array(colCount).fill('');
-    if (idIdx !== -1) newRow[idIdx] = targetId;
-    if (userIdx !== -1) newRow[userIdx] = data.username || targetId;
-    if (nameIdx !== -1) newRow[nameIdx] = data.name || targetId;
-    if (hashIdx !== -1) newRow[hashIdx] = hash;
-    if (saltIdx !== -1) newRow[saltIdx] = salt;
-    if (roleIdx !== -1) newRow[roleIdx] = data.role || 'staff';
-    if (statusIdx !== -1) newRow[statusIdx] = data.status || 'ACTIVE';
-    if (lineIdx !== -1) newRow[lineIdx] = data.line_user_id || data.lineUserId || '';
+    newRow[idIdx] = targetId;
+    newRow[userIdx] = newUsername;
+    newRow[nameIdx] = String(data.name || targetId).trim();
+    newRow[hashIdx] = hash;
+    newRow[saltIdx] = salt;
+    newRow[roleIdx] = newRole;
+    newRow[statusIdx] = 'ACTIVE';
+    newRow[lineIdx] = newLineId;
+    newRow[tvIdx] = 1;
+    newRow[lastActiveIdx] = '';
 
     sheet.appendRow(newRow);
     SpreadsheetApp.flush();
+    invalidateUsersAuthStateCache_();
     invalidateLineCaches({ users: true });
+    writeSystemLog("USER_MANAGEMENT", `建立帳號：${newRow[nameIdx]} (${targetId})`, JSON.stringify({
+      operator: actorName, actionType: 'CREATE', targetUserId: targetId, username: newUsername, role: newRole
+    }));
     return { success: true };
   }
 
   if (foundRow === -1) {
-    return { success: false, error: "查無此使用者" };
+    return { success: false, error: "查無此 Users 表使用者（若為舊版 ACCOUNTS 帳號，請直接於試算表調整或重建正式帳號）" };
   }
 
-  if (data.actionType === 'UPDATE_ROLE' && roleIdx !== -1) {
-    sheet.getRange(foundRow, roleIdx + 1).setValue(data.role);
-  } else if (data.actionType === 'TOGGLE_STATUS' && statusIdx !== -1) {
-    sheet.getRange(foundRow, statusIdx + 1).setValue(data.status);
-  } else if (data.actionType === 'UPDATE_LINE_ID' && lineIdx !== -1) {
+  const targetRow = values[foundRowIdx];
+  const targetRealId = String(targetRow[idIdx] || targetId).trim();
+  const targetRealName = String(targetRow[nameIdx] || targetRealId).trim();
+  const targetCurrentRole = String(targetRow[roleIdx] || 'staff').trim().toLowerCase();
+  const targetCurrentStatus = String(targetRow[statusIdx] || 'ACTIVE').trim().toUpperCase();
+  const isSelf = (actorId && actorId.toLowerCase() === targetRealId.toLowerCase());
+  const isTargetActiveAdmin = targetCurrentRole === 'admin' && targetCurrentStatus !== 'DISABLED' && targetCurrentStatus !== 'FALSE' && targetCurrentStatus !== 'DELETED';
+
+  if (actionType === 'UPDATE_PROFILE') {
+    const nextName = String(data.name !== undefined ? data.name : targetRealName).trim();
+    const nextUsername = String(data.username !== undefined ? data.username : targetRow[userIdx]).trim();
+    if (!nextName || !nextUsername) {
+      return { success: false, error: "姓名與登入帳號不可為空白" };
+    }
+    const dupUser = values.some((r, idx) =>
+      idx > 0 &&
+      idx !== foundRowIdx &&
+      String(r[statusIdx] || 'ACTIVE').trim().toUpperCase() !== 'DELETED' &&
+      String(r[userIdx] || '').trim().toLowerCase() === nextUsername.toLowerCase()
+    );
+    if (dupUser) {
+      return { success: false, error: `登入帳號「${nextUsername}」已被其他同仁使用` };
+    }
+    sheet.getRange(foundRow, nameIdx + 1).setValue(nextName);
+    sheet.getRange(foundRow, userIdx + 1).setValue(nextUsername);
+    writeSystemLog("USER_MANAGEMENT", `更新資料：${nextName} (${targetRealId})`, JSON.stringify({
+      operator: actorName, actionType, targetUserId: targetRealId, name: nextName, username: nextUsername
+    }));
+  } else if (actionType === 'UPDATE_ROLE') {
+    const newRole = String(data.role || '').trim().toLowerCase();
+    if (!RBAC_VALID_ROLES.includes(newRole)) {
+      return { success: false, error: "無效的角色代碼，僅允許 admin / manager / staff" };
+    }
+    if (isSelf && newRole !== 'admin') {
+      return { success: false, error: "不可將自己目前登入的管理員帳號降級" };
+    }
+    if (isTargetActiveAdmin && newRole !== 'admin' && countActiveAdmins_() <= 1) {
+      return { success: false, error: "不可降級系統中最後一位啟用中的管理員" };
+    }
+    sheet.getRange(foundRow, roleIdx + 1).setValue(newRole);
+    const nextTv = bumpTokenVersion_(foundRow, foundRowIdx);
+    writeSystemLog("USER_MANAGEMENT", `變更角色：${targetRealName} (${targetRealId})`, JSON.stringify({
+      operator: actorName, actionType, targetUserId: targetRealId, prevRole: targetCurrentRole, newRole, tokenVersion: nextTv
+    }));
+  } else if (actionType === 'TOGGLE_STATUS') {
+    const newStatus = String(data.status || '').trim().toUpperCase();
+    if (newStatus !== 'ACTIVE' && newStatus !== 'DISABLED') {
+      return { success: false, error: "無效的帳號狀態" };
+    }
+    if (isSelf && newStatus === 'DISABLED') {
+      return { success: false, error: "不可停用自己目前登入的帳號" };
+    }
+    if (isTargetActiveAdmin && newStatus === 'DISABLED' && countActiveAdmins_() <= 1) {
+      return { success: false, error: "不可停用系統中最後一位啟用中的管理員" };
+    }
+    sheet.getRange(foundRow, statusIdx + 1).setValue(newStatus);
+    const nextTv = newStatus === 'DISABLED' ? bumpTokenVersion_(foundRow, foundRowIdx) : Number(targetRow[tvIdx] || 1);
+    writeSystemLog("USER_MANAGEMENT", `切換狀態：${targetRealName} (${targetRealId}) -> ${newStatus}`, JSON.stringify({
+      operator: actorName, actionType, targetUserId: targetRealId, prevStatus: targetCurrentStatus, newStatus, tokenVersion: nextTv
+    }));
+  } else if (actionType === 'UPDATE_LINE_ID') {
     const newLineId = String(data.line_user_id !== undefined ? data.line_user_id : (data.lineUserId || '')).trim();
+    if (newLineId && !/^U[0-9a-fA-F]{16,}$/.test(newLineId)) {
+      return { success: false, error: "LINE User ID 格式不正確（應為 U 開頭的英數字串）" };
+    }
+    const dupOwner = isDuplicateLineId_(newLineId, foundRowIdx);
+    if (dupOwner) {
+      return { success: false, error: `此 LINE User ID 已綁定給「${dupOwner}」，請先解除原綁定` };
+    }
     sheet.getRange(foundRow, lineIdx + 1).setValue(newLineId);
-  } else if (data.actionType === 'RESET_PASSWORD' && hashIdx !== -1 && saltIdx !== -1) {
+    writeSystemLog("USER_MANAGEMENT", `更新 LINE 綁定：${targetRealName} (${targetRealId})`, JSON.stringify({
+      operator: actorName, actionType, targetUserId: targetRealId, bound: Boolean(newLineId)
+    }));
+  } else if (actionType === 'RESET_PASSWORD') {
+    const newPwd = String(data.newPassword || '');
+    if (newPwd.length < 4) {
+      return { success: false, error: "新密碼長度至少需 4 碼" };
+    }
     const salt = Utilities.getUuid().substring(0, 8);
-    const hash = hashPassword(data.newPassword, salt);
+    const hash = hashPassword(newPwd, salt);
     sheet.getRange(foundRow, hashIdx + 1).setValue(hash);
     sheet.getRange(foundRow, saltIdx + 1).setValue(salt);
+    const nextTv = bumpTokenVersion_(foundRow, foundRowIdx);
+    writeSystemLog("USER_MANAGEMENT", `重設密碼：${targetRealName} (${targetRealId})`, JSON.stringify({
+      operator: actorName, actionType, targetUserId: targetRealId, tokenVersion: nextTv
+    }));
+  } else if (actionType === 'REVOKE_TOKENS') {
+    const nextTv = bumpTokenVersion_(foundRow, foundRowIdx);
+    writeSystemLog("USER_MANAGEMENT", `強制登出：${targetRealName} (${targetRealId})`, JSON.stringify({
+      operator: actorName, actionType, targetUserId: targetRealId, tokenVersion: nextTv
+    }));
+  } else if (actionType === 'DELETE') {
+    if (isSelf) {
+      return { success: false, error: "不可刪除自己目前登入的帳號" };
+    }
+    if (isTargetActiveAdmin && countActiveAdmins_() <= 1) {
+      return { success: false, error: "不可刪除系統中最後一位啟用中的管理員" };
+    }
+    sheet.getRange(foundRow, statusIdx + 1).setValue('DELETED');
+    sheet.getRange(foundRow, lineIdx + 1).setValue('');
+    const nextTv = bumpTokenVersion_(foundRow, foundRowIdx);
+    writeSystemLog("USER_MANAGEMENT", `軟刪除帳號：${targetRealName} (${targetRealId})`, JSON.stringify({
+      operator: actorName, actionType, targetUserId: targetRealId, prevRole: targetCurrentRole, tokenVersion: nextTv
+    }));
+  } else {
+    return { success: false, error: "不支援的操作類型：" + actionType };
   }
 
   SpreadsheetApp.flush();
+  invalidateUsersAuthStateCache_();
   invalidateLineCaches({ users: true });
   return { success: true };
 }
 
 /**
- * 司機/同仁自助綁定：將 LINE User ID 關聯至 Users 試算表對應工號
+ * 產生一次性 LINE 綁定碼（10 分鐘有效，防止他人透過 #綁定 劫持帳號）
  */
-function handleLineSelfBind(lineUserId, staffUserId) {
-  if (!lineUserId || !staffUserId) {
+function handleGenerateLineBindCode(data, currentUser) {
+  const actorRole = currentUser ? String(currentUser.role || '').toLowerCase() : '';
+  if (actorRole !== 'admin' || !hasPermission(actorRole, 'manage_users')) {
+    return { success: false, error: "FORBIDDEN: 僅最高管理員可產生 LINE 綁定碼" };
+  }
+  const targetUserId = String((data && data.userId) || '').trim();
+  if (!targetUserId) {
+    return { success: false, error: "缺少目標使用者工號" };
+  }
+  const code = String(Math.floor(100000 + Math.random() * 900000));
+  const cache = CacheService.getScriptCache();
+  cache.put("LINE_BIND_CODE_" + targetUserId.toLowerCase(), code, 600);
+  writeSystemLog("USER_MANAGEMENT", `產生 LINE 綁定碼：${targetUserId}`, JSON.stringify({
+    operator: (currentUser && currentUser.name) || '管理員',
+    targetUserId,
+    expiresInSec: 600
+  }));
+  return { success: true, code, command: `#綁定 ${targetUserId} ${code}`, expiresInSec: 600 };
+}
+
+/**
+ * 司機/同仁綁定：將 LINE User ID 關聯至 Users 試算表對應工號
+ * 安全防護：
+ * 1. 未登入透過 LINE 文字「#綁定 工號 驗證碼」必須驗證管理員發放的一次性 6 碼綁定碼
+ * 2. 禁止未經授權覆蓋已綁定的帳號
+ * 3. 禁止同一個 LINE User ID 重複綁定到多個帳號
+ */
+function handleLineSelfBind(lineUserId, staffUserId, options) {
+  const opts = options || {};
+  const cleanLineId = String(lineUserId || '').trim();
+  const cleanStaffId = String(staffUserId || '').trim();
+  if (!cleanLineId || !cleanStaffId) {
     return { success: false, error: "缺少必要參數" };
   }
 
@@ -9763,41 +10785,94 @@ function handleLineSelfBind(lineUserId, staffUserId) {
   let idIdx = findHeaderIndex(headers, ["user_id", "userid", "id", "使用者id", "工號", "編號", "代號"]);
   let userIdx = findHeaderIndex(headers, ["username", "user", "帳號", "登入帳號", "使用者名稱"]);
   let nameIdx = findHeaderIndex(headers, ["name", "display_name", "displayname", "姓名", "同仁姓名"]);
+  let statusIdx = findHeaderIndex(headers, ["status", "狀態", "帳號狀態", "啟用狀態"]);
   let lineIdx = findHeaderIndex(headers, ["line_user_id", "lineuserid", "line_id", "lineid", "line綁定id", "line"]);
 
-  // 若尚無 line_user_id 欄位，自動擴充
   if (lineIdx === -1) {
     const nextCol = sheet.getLastColumn() + 1;
     sheet.getRange(1, nextCol).setValue("line_user_id");
     SpreadsheetApp.flush();
     headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
     lineIdx = nextCol - 1;
+    values = sheet.getDataRange().getValues();
   }
 
-  const targetNorm = String(staffUserId).trim().toLowerCase();
+  const targetNorm = cleanStaffId.toLowerCase();
   let foundRow = -1;
+  let foundIdx = -1;
   let staffName = '';
+  let targetRealId = cleanStaffId;
+  let existingLineId = '';
 
   for (let i = 1; i < values.length; i++) {
+    const st = statusIdx !== -1 ? String(values[i][statusIdx] || 'ACTIVE').trim().toUpperCase() : 'ACTIVE';
+    if (st === 'DELETED') continue;
     const rowId = idIdx !== -1 ? String(values[i][idIdx] || '').trim().toLowerCase() : '';
     const rowUser = userIdx !== -1 ? String(values[i][userIdx] || '').trim().toLowerCase() : '';
-    const rowName = nameIdx !== -1 ? String(values[i][nameIdx] || '').trim().toLowerCase() : '';
 
-    if (rowId === targetNorm || rowUser === targetNorm || rowName === targetNorm) {
+    if ((rowId && rowId === targetNorm) || (rowUser && rowUser === targetNorm)) {
       foundRow = i + 1;
-      staffName = nameIdx !== -1 ? String(values[i][nameIdx] || '').trim() : String(values[i][idIdx] || '');
+      foundIdx = i;
+      targetRealId = idIdx !== -1 ? String(values[i][idIdx] || cleanStaffId).trim() : cleanStaffId;
+      staffName = nameIdx !== -1 ? String(values[i][nameIdx] || '').trim() : targetRealId;
+      existingLineId = String(values[i][lineIdx] || '').trim();
       break;
     }
   }
 
   if (foundRow === -1) {
-    return { success: false, error: "查無此工號或帳號：" + staffUserId };
+    return { success: false, error: "查無此工號或帳號：" + cleanStaffId };
   }
 
-  sheet.getRange(foundRow, lineIdx + 1).setValue(String(lineUserId).trim());
+  // 防止同一個 LINE User ID 綁定多個帳號
+  for (let i = 1; i < values.length; i++) {
+    if (i === foundIdx) continue;
+    const st = statusIdx !== -1 ? String(values[i][statusIdx] || 'ACTIVE').trim().toUpperCase() : 'ACTIVE';
+    if (st === 'DELETED') continue;
+    const otherLineId = String(values[i][lineIdx] || '').trim();
+    if (otherLineId && otherLineId === cleanLineId) {
+      const otherName = nameIdx !== -1 ? String(values[i][nameIdx] || '').trim() : '其他同仁';
+      return { success: false, error: `此 LINE 已綁定給「${otherName}」，請先聯繫管理員解除原綁定` };
+    }
+  }
+
+  // 非 LIFF 登入態下的綁定：強制驗證一次性綁定碼，且禁止未授權覆蓋他人已綁定帳號
+  if (!opts.skipCodeCheck) {
+    const cache = CacheService.getScriptCache();
+    const codeKey1 = "LINE_BIND_CODE_" + targetRealId.toLowerCase();
+    const codeKey2 = "LINE_BIND_CODE_" + targetNorm;
+    const expectedCode = cache.get(codeKey1) || cache.get(codeKey2);
+    const providedCode = String(opts.bindCode || '').trim();
+
+    if (!expectedCode || !providedCode || providedCode !== expectedCode) {
+      writeSystemLog("LINE_BIND_BLOCKED", `未授權綁定嘗試：${targetRealId}`, JSON.stringify({
+        targetUserId: targetRealId,
+        attemptedLineId: cleanLineId.slice(0, 8) + '...',
+        hadExistingBinding: Boolean(existingLineId),
+        reason: expectedCode ? 'CODE_MISMATCH' : 'MISSING_BIND_CODE'
+      }));
+      return {
+        success: false,
+        error: existingLineId
+          ? `此帳號已綁定其他 LINE，請向管理員申請綁定碼後輸入：#綁定 ${targetRealId} 驗證碼`
+          : `安全驗證：請向管理員取得一次性綁定碼，並輸入：#綁定 ${targetRealId} 驗證碼`
+      };
+    }
+    cache.remove(codeKey1);
+    cache.remove(codeKey2);
+  } else if (existingLineId && existingLineId !== cleanLineId) {
+    return { success: false, error: "此帳號已綁定其他 LINE 裝置，請先請管理員解除舊綁定" };
+  }
+
+  sheet.getRange(foundRow, lineIdx + 1).setValue(cleanLineId);
   SpreadsheetApp.flush();
+  invalidateUsersAuthStateCache_();
   invalidateLineCaches({ users: true });
-  return { success: true, staffName: staffName || staffUserId };
+  writeSystemLog("LINE_BIND_SUCCESS", `綁定成功：${staffName} (${targetRealId})`, JSON.stringify({
+    targetUserId: targetRealId,
+    via: opts.skipCodeCheck ? 'LIFF_AUTHENTICATED' : 'ONETIME_CODE'
+  }));
+  return { success: true, staffName: staffName || targetRealId };
 }
 
 /**
@@ -10265,12 +11340,41 @@ function handleSendStaffDispatchNotification(data, currentUser) {
 
 function handleSavePermissionMatrix(data, currentUser) {
   const role = currentUser ? String(currentUser.role || '').toLowerCase() : '';
-  if (role !== 'admin') {
-    return { success: false, error: "FORBIDDEN: 僅管理員可變更權限矩陣" };
+  if (role !== 'admin' || !hasPermission(role, 'manage_users')) {
+    return { success: false, error: "FORBIDDEN: 僅最高管理員可變更權限矩陣" };
   }
+
+  const rawMatrix = (data && data.matrix && typeof data.matrix === 'object') ? data.matrix : {};
+  const sanitized = {};
+  RBAC_VALID_ROLES.forEach(r => {
+    const incoming = rawMatrix[r];
+    let list = [];
+    if (Array.isArray(incoming)) {
+      list = incoming.map(normalizePermKey_).filter(k => RBAC_ALL_PERMISSIONS.includes(k));
+    } else if (incoming && typeof incoming === 'object') {
+      list = Object.keys(incoming).filter(k => !!incoming[k]).map(normalizePermKey_).filter(k => RBAC_ALL_PERMISSIONS.includes(k));
+    } else {
+      list = PERMISSIONS[r].slice();
+    }
+    sanitized[r] = Array.from(new Set(list));
+  });
+  RBAC_LOCKED_ADMIN_PERMS.forEach(p => {
+    if (!sanitized.admin.includes(p)) sanitized.admin.push(p);
+  });
+
   const props = PropertiesService.getScriptProperties();
-  props.setProperty("APP_ROLE_PERMISSIONS", JSON.stringify(data.matrix || {}));
-  return { success: true };
+  props.setProperty("APP_ROLE_PERMISSIONS", JSON.stringify(sanitized));
+  _cachedRoleMatrix = sanitized;
+
+  writeSystemLog("UPDATE_PERMISSION_MATRIX", "角色權限矩陣", JSON.stringify({
+    operator: (currentUser && currentUser.name) || '管理員',
+    counts: {
+      admin: sanitized.admin.length,
+      manager: sanitized.manager.length,
+      staff: sanitized.staff.length
+    }
+  }));
+  return { success: true, matrix: sanitized };
 }
 
 // ==========================================
@@ -10313,6 +11417,131 @@ function setupNotificationTrigger() {
     .create();
 
   console.log("✅ 提醒排程觸發器已建立：每小時自動執行一次 checkReminders（檢查提醒規則與出車簡報）");
+}
+
+/**
+ * ⏰ 每 5 分鐘自動巡檢一次剛搬移或寫入的訂單，補齊空缺的單價、小計與配送時間
+ */
+function scheduledBackfillMovedOrderPrices() {
+  const res = backfillMissingOrderPrices({ fromCron: true });
+  if (res && res.updatedCount > 0) {
+    writeSystemLog("BACKFILL_ORDER_PRICES", "排程自動補齊搬移訂單單價", JSON.stringify({
+      operator: "系統排程(每5分鐘)",
+      result: res
+    }));
+  }
+  return res;
+}
+
+/**
+ * 🛠️ 一鍵建立 LINE / 外部試算表搬移訂單自動補價排程：
+ * 1. 綁定試算表變更事件 onSpreadsheetChange（支援 Orders / ORDERS，即時攔截編輯或插入）
+ * 2. 建立每 5 分鐘定時保底任務 scheduledBackfillMovedOrderPrices（防止跨試算表寫入不觸發 onChange）
+ * 3. 立即執行一次補價掃描
+ */
+function setupLineOrderSyncTriggers() {
+  const handlers = ['onSpreadsheetChange', 'scheduledBackfillMovedOrderPrices'];
+  const triggers = ScriptApp.getProjectTriggers();
+  triggers.forEach(trigger => {
+    if (handlers.includes(trigger.getHandlerFunction())) {
+      ScriptApp.deleteTrigger(trigger);
+    }
+  });
+
+  ScriptApp.newTrigger('onSpreadsheetChange')
+    .forSpreadsheet(SS)
+    .onChange()
+    .create();
+
+  ScriptApp.newTrigger('scheduledBackfillMovedOrderPrices')
+    .timeBased()
+    .everyMinutes(5)
+    .create();
+
+  const initialRes = backfillMissingOrderPrices({ fromSetup: true });
+  console.log("✅ 已建立雙重自動補價機制：onSpreadsheetChange（即時）＋ 每 5 分鐘定時巡檢（保底）", JSON.stringify(initialRes));
+  return { success: true, initialBackfill: initialRes };
+}
+
+/**
+ * 🔐 驗證「另一本試算表搬移腳本」呼叫用的共用密鑰（免 JWT 登入）
+ * 依序比對：ScriptProperties(EXTERNAL_SYNC_SECRET) -> ScriptProperties(EDGE_SHARED_SECRET) -> Config 工作表(ExternalSyncSecret)
+ */
+function verifyExternalSyncSecret_(providedSecret) {
+  const provided = String(providedSecret || '').trim();
+  if (!provided) return { ok: false, configured: false };
+
+  const props = PropertiesService.getScriptProperties();
+  const candidates = [];
+
+  const extProp = String(props.getProperty("EXTERNAL_SYNC_SECRET") || '').trim();
+  if (extProp) candidates.push(extProp);
+
+  const edgeProp = String(props.getProperty("EDGE_SHARED_SECRET") || '').trim();
+  if (edgeProp) candidates.push(edgeProp);
+
+  try {
+    const configSecret = String(getSystemConfig(getConfigSheet(), "ExternalSyncSecret") || '').trim();
+    if (configSecret) candidates.push(configSecret);
+  } catch (e) {}
+
+  if (candidates.length === 0) {
+    return { ok: false, configured: false };
+  }
+  const matched = candidates.some(expected => provided === expected);
+  return { ok: matched, configured: true };
+}
+
+/**
+ * 🔑 一鍵產生／取得給「另一本試算表」呼叫用的免 JWT 共用密鑰
+ * 在 Apps Script 編輯器執行一次此函式，執行記錄會印出密鑰與可直接貼到另一本試算表的呼叫範例。
+ */
+function setupExternalSyncSecret(customSecret) {
+  const props = PropertiesService.getScriptProperties();
+  const existing = String(props.getProperty("EXTERNAL_SYNC_SECRET") || getSystemConfig(getConfigSheet(), "ExternalSyncSecret") || '').trim();
+  const secret = String(customSecret || '').trim() || existing || (Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '').slice(0, 8));
+
+  props.setProperty("EXTERNAL_SYNC_SECRET", secret);
+  setSystemConfig(getConfigSheet(), "ExternalSyncSecret", secret);
+
+  console.log("🔑 外部試算表同步密鑰 (ExternalSyncSecret)：" + secret);
+  console.log('📋 另一本試算表搬移完成後，可呼叫：UrlFetchApp.fetch("你的_GAS_WEBAPP_URL", { method: "post", contentType: "application/json", payload: JSON.stringify({ action: "backfillMovedOrders", secret: "' + secret + '" }) });');
+  return { success: true, secret: secret };
+}
+
+/**
+ * 📥 給「另一本試算表搬移腳本」在搬完訂單後直接呼叫的免 JWT 入口 (action: "backfillMovedOrders")
+ */
+function handleExternalBackfillOrders(params) {
+  const p = params || {};
+  const data = p.data || {};
+  const providedSecret = p.secret || p.syncSecret || p.edgeSecret || data.secret || data.syncSecret || data.edgeSecret || '';
+  const auth = verifyExternalSyncSecret_(providedSecret);
+
+  if (!auth.configured) {
+    return {
+      success: false,
+      error: "EXTERNAL_SYNC_SECRET_NOT_CONFIGURED: 請先在 Apps Script 執行一次 setupExternalSyncSecret() 或設定 Edge 密鑰"
+    };
+  }
+  if (!auth.ok) {
+    writeSystemLog("SYSTEM_UNAUTHORIZED_ACCESS", "外部補價密鑰驗證失敗", JSON.stringify({ action: p.action || "backfillMovedOrders" }));
+    return { success: false, error: "UNAUTHORIZED_EXTERNAL_SYNC" };
+  }
+
+  const res = backfillMissingOrderPrices({
+    fromExternal: true,
+    source: p.source || data.source || "EXTERNAL_SHEET",
+    forceZeroPrices: Boolean(p.forceZeroPrices !== undefined ? p.forceZeroPrices : data.forceZeroPrices)
+  });
+
+  if (res && res.updatedCount > 0) {
+    writeSystemLog("BACKFILL_ORDER_PRICES", "外部搬移觸發補齊單價小計", JSON.stringify({
+      operator: String(p.source || data.source || "外部試算表搬移"),
+      result: res
+    }));
+  }
+  return res;
 }
 
 // ==========================================
@@ -10459,10 +11688,10 @@ function cleanupOrdersColumns() {
 }
 
 function handleBatchDeleteOrders(data, user) {
-  // 1. RBAC 權限防護：僅允許 admin 或 manager 執行批次清理
+  // 1. RBAC 權限防護：依動態矩陣判定 delete_order 權限
   const role = user ? String(user.role || '').toLowerCase() : '';
-  if (role !== 'admin' && role !== 'manager') {
-    return { success: false, error: "FORBIDDEN: 僅管理員具備批次清理訂單權限" };
+  if (!hasPermission(role, 'delete_order')) {
+    return { success: false, error: "FORBIDDEN: 權限不足，您無權執行批次刪除訂單" };
   }
 
   const orderIds = Array.isArray(data.orderIds) 

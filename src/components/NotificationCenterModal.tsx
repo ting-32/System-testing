@@ -606,8 +606,15 @@ export const NotificationCenterModal: React.FC<Props> = ({
         })
       });
       const data = await res.json();
+      const firstResult = Array.isArray(data?.data) ? data.data[0] : data?.data;
       if (data.success) {
-        alert(isBriefing ? '今日出車簡報已立即發送！請確認 LINE 訊息。' : '測試觸發指令已送出！應會立即發送 LINE 訊息。');
+        if (isBriefing && firstResult?.status === 'SKIPPED') {
+          alert(`「${briefingPayload?.name || '今日出車簡報'}」未發送（已記錄於執行日誌）：\n${firstResult?.details?.reason || '今日無有效訂單'}`);
+        } else if (isBriefing && firstResult?.status === 'ERROR') {
+          alert(`發送失敗（已記錄於執行日誌）：${firstResult?.details?.Error || '未知錯誤'}`);
+        } else {
+          alert(isBriefing ? '今日出車簡報已立即發送！請確認 LINE 訊息。' : '測試觸發指令已送出！應會立即發送 LINE 訊息。');
+        }
         setIsFunnelOpen(false);
         setDryRunBriefingTarget(null);
       } else {

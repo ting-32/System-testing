@@ -8,6 +8,7 @@ import { PermissionSettingsModal } from './PermissionSettingsModal';
 import { BatchCleanOrdersModal } from './BatchCleanOrdersModal';
 import { useUIStore } from '../store/useUIStore';
 import { OrderDispatchItem } from '../pages/OrderDispatchPage';
+import { usePermission } from '../hooks/usePermission';
 
 type SettingView = 'main' | 'layout' | 'connection' | 'security' | 'logs';
 
@@ -33,6 +34,7 @@ export const SettingsModal: React.FC<{
   onLayoutModeChange?: (mode: 'auto' | 'standard' | 'compact') => void;
 }> = ({ onClose, onSync, onSavePassword, currentUrl, onSaveUrl, layoutMode = 'auto', onLayoutModeChange }) => {
   const ui = useUIStore();
+  const { can, isAdmin } = usePermission();
   const [currentView, setCurrentView] = useState<SettingView>('main');
   
   const [oldPassword, setOldPassword] = useState('');
@@ -204,14 +206,22 @@ export const SettingsModal: React.FC<{
                 </div>
 
                 <div>
-                  <SettingsRow icon={Users} label="職位權限與帳號管理" onClick={() => setShowRbacModal(true)} />
-                  {(currentUser.role === 'admin' || currentUser.role === 'manager') && (
+                  {isAdmin && can('manage_users') && (
+                    <SettingsRow icon={Users} label="職位權限與帳號管理" onClick={() => setShowRbacModal(true)} />
+                  )}
+                  {can('delete_order') && (
                     <SettingsRow icon={Trash2} label="批次清理訂單工具" onClick={() => setShowBatchCleanModal(true)} />
                   )}
                   <SettingsRow icon={Maximize} label="畫面顯示模式" onClick={() => setCurrentView('layout')} />
-                  <SettingsRow icon={Lock} label="安全性設定" onClick={() => setCurrentView('security')} />
-                  <SettingsRow icon={LinkIcon} label="伺服器連線" onClick={() => setCurrentView('connection')} />
-                  <SettingsRow icon={Activity} label="系統操作日誌" onClick={() => setCurrentView('logs')} />
+                  {isAdmin && (
+                    <SettingsRow icon={Lock} label="安全性設定" onClick={() => setCurrentView('security')} />
+                  )}
+                  {can('manage_settings') && (
+                    <SettingsRow icon={LinkIcon} label="伺服器連線" onClick={() => setCurrentView('connection')} />
+                  )}
+                  {can('view_system_logs') && (
+                    <SettingsRow icon={Activity} label="系統操作日誌" onClick={() => setCurrentView('logs')} />
+                  )}
                 </div>
 
                 {/* Single-action buttons */}
