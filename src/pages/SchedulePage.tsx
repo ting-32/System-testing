@@ -26,6 +26,7 @@ export interface SchedulePageProps {
     onSuccess: () => void, 
     onError: (msg: string) => void
   ) => void;
+  saveOrdersSortOrder?: (updates: { id: string; sortOrder: number }[]) => Promise<boolean>;
   setIsTripManagerOpen: (isOpen: boolean) => void;
   handleSwipeStatusChange: (id: string, status: 'PAID' | 'UNPAID') => void;
   handleShareOrder: (order: Order) => void;
@@ -45,6 +46,7 @@ export const SchedulePage: React.FC<SchedulePageProps> = ({
   availableTrips,
   setAvailableTrips,
   saveOrderToCloud,
+  saveOrdersSortOrder,
   setIsTripManagerOpen,
   handleSwipeStatusChange,
   handleShareOrder,
@@ -351,18 +353,18 @@ export const SchedulePage: React.FC<SchedulePageProps> = ({
               <button 
                 onClick={async () => {
                   if (isOrderReorderMode) {
-                    // Save reordered orders to cloud
+                    // Save reordered orders to cloud in a single batch call (no full order rewrite)
                     if (reorderedOrderIds.size > 0) {
-                      const ordersToSync = orders.filter(o => reorderedOrderIds.has(o.id));
-                      ordersToSync.forEach(order => {
-                        saveOrderToCloud(order, 'updateOrderContent', order.version, () => {
-                          setOrders((prev: Order[]) => prev.map(o => o.id === order.id ? { ...o, syncStatus: 'synced', pendingAction: undefined } : o));
-                        }, (errMsg: string) => {
-                          setOrders((prev: Order[]) => prev.map(o => o.id === order.id ? { ...o, syncStatus: 'error', errorMessage: errMsg } : o));
-                        });
-                      });
+                      const updates = orders
+                        .filter(o => reorderedOrderIds.has(o.id) && typeof o.sortOrder === 'number' && Number.isFinite(o.sortOrder))
+                        .map(o => ({ id: o.id, sortOrder: o.sortOrder! }));
                       setReorderedOrderIds(new Set());
-                      addToast('排序已儲存', 'success');
+                      if (saveOrdersSortOrder && updates.length > 0) {
+                        const ok = await saveOrdersSortOrder(updates);
+                        if (ok) {
+                          addToast('排序已儲存', 'success');
+                        }
+                      }
                     }
                   }
                   setIsOrderReorderMode(!isOrderReorderMode);
@@ -410,10 +412,15 @@ export const SchedulePage: React.FC<SchedulePageProps> = ({
             const custMap = new Map<string, Customer>(customers.map(c => [c.name, c]));
 
             return sortedTrips.map(trip => {
-              // 2. 趟次內排序：若處於手動調整模式且已設定 sortOrder 則以手動順序優先；平時則以配送時間升冪排序 (例如 09:05 -> 09:15)
+              // 2. 趟次內排序：優先使用已儲存的手動 sortOrder；未設定者再依配送時間升冪排序 (例如 09:05 -> 09:15)
               const tripOrders = [...groupedByTrip[trip]].sort((a, b) => {
-                if (isOrderReorderMode && a.sortOrder !== undefined && b.sortOrder !== undefined && a.sortOrder !== b.sortOrder) {
-                  return a.sortOrder - b.sortOrder;
+                const hasSortA = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder);
+                const hasSortB = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder);
+                if (hasSortA && hasSortB && a.sortOrder !== b.sortOrder) {
+                  return a.sortOrder! - b.sortOrder!;
+                }
+                if (hasSortA !== hasSortB) {
+                  return hasSortA ? -1 : 1;
                 }
                 const timeA = getOrderDeliveryMinutes(a, custMap);
                 const timeB = getOrderDeliveryMinutes(b, custMap);

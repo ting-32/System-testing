@@ -313,6 +313,7 @@ function doPost(e) {
         deleteOrder: "delete_order",
         batchDeleteOrders: "delete_order",
         updateOrderContent: "edit_order",
+        reorderOrders: "edit_order",
         assignOrder: "assign_order",
         batchUpdatePaymentStatus: "batch_payment_status",
         updateCustomer: "manage_customers",
@@ -530,6 +531,13 @@ function doPost(e) {
         result = reorderProducts(params.data);
         writeSystemLog("UPDATE_PRODUCT_ORDER", "商品列表", JSON.stringify({ updatedCount: (params.data.products || []).length }));
         break;
+      case "reorderOrders":
+        result = reorderOrders(params.data);
+        writeSystemLog("UPDATE_ORDER_SORT", "配送排序", JSON.stringify({
+          operator: tokenPayload ? tokenPayload.name : '未知',
+          updatedCount: Array.isArray(params.data && params.data.updates) ? params.data.updates.length : 0
+        }));
+        break;
       case "updateCustomer":
         result = updateCustomer(params.data);
         writeSystemLog("UPDATE_CUSTOMER", params.data.name || "未知", JSON.stringify({
@@ -683,6 +691,7 @@ function doPost(e) {
 
     const mutationActions = [
       "changePassword", "createOrder", "updateOrderContent", "updateOrderStatus",
+      "reorderOrders",
       "batchUpdateOrders", "batchUpdatePaymentStatus", "deleteOrder", "batchDeleteOrders",
       "assignOrder", "saveUser", "bindLiffAccount", "savePermissionMatrix",
       "reorderProducts", "updateCustomer", "deleteCustomer", 
@@ -814,6 +823,13 @@ function getOrder(data, currentUser = null) {
     lastUpdated: parseLastUpdated(firstRow.LastUpdated),
     version: Number(firstRow.Version || 0),
     trip: firstRow.Trip || firstRow.trip || firstRow.趟次 || '',
+    sortOrder: (firstRow.SortOrder !== undefined && firstRow.SortOrder !== '' && !isNaN(Number(firstRow.SortOrder)))
+      ? Number(firstRow.SortOrder)
+      : (firstRow.sortOrder !== undefined && firstRow.sortOrder !== '' && !isNaN(Number(firstRow.sortOrder)))
+      ? Number(firstRow.sortOrder)
+      : (firstRow["排序順序"] !== undefined && firstRow["排序順序"] !== '' && !isNaN(Number(firstRow["排序順序"])))
+      ? Number(firstRow["排序順序"])
+      : undefined,
     assignedTo: firstRow.assigned_to || firstRow.assignedTo || firstRow["指派人員ID"] || '',
     assignedName: firstRow.assigned_name || firstRow.assignedName || firstRow["指派人員姓名"] || '',
     items: orderRows.map(r => ({
@@ -1438,6 +1454,13 @@ function getData(startDateStr, since = 0, currentUser = null) {
       subtotal: Number(o.Subtotal || o.subtotal || o.小計) || undefined,
       lastUpdated: parseLastUpdated(o.LastUpdated),
       trip: o.Trip || o.trip || o.趟次 || '',
+      sortOrder: (o.SortOrder !== undefined && o.SortOrder !== '' && !isNaN(Number(o.SortOrder)))
+        ? Number(o.SortOrder)
+        : (o.sortOrder !== undefined && o.sortOrder !== '' && !isNaN(Number(o.sortOrder)))
+        ? Number(o.sortOrder)
+        : (o.排序順序 !== undefined && o.排序順序 !== '' && !isNaN(Number(o.排序順序)))
+        ? Number(o.排序順序)
+        : undefined,
       assignedTo: o.assigned_to || o.AssignedTo || o.指派人員ID || o.指派人員 || '',
       assignedName: o.assigned_name || o.AssignedName || o.指派人員姓名 || '',
       dispatchStatus: o.dispatch_status || o.DispatchStatus || o.指派狀態 || ''
@@ -2095,6 +2118,7 @@ function updateOrderContent(orderData) {
     let preservedAssignedTo = "";
     let preservedAssignedName = "";
     let preservedDispatchStatus = "";
+    let preservedSortOrder = "";
     const existingItemPricing = {};
     if (lastRow > 1) {
       for (let i = values.length - 1; i >= 1; i--) {
@@ -2114,6 +2138,9 @@ function updateOrderContent(orderData) {
           }
           if (!preservedDispatchStatus && headerMap["dispatch_status"] !== undefined) {
             preservedDispatchStatus = values[i][headerMap["dispatch_status"]] || "";
+          }
+          if (preservedSortOrder === "" && headerMap["SortOrder"] !== undefined && values[i][headerMap["SortOrder"]] !== "" && values[i][headerMap["SortOrder"]] !== undefined) {
+            preservedSortOrder = values[i][headerMap["SortOrder"]];
           }
           const prodKey = String(values[i][5] || "").trim();
           const upIdx = headerMap["單價"];
@@ -2174,6 +2201,11 @@ function updateOrderContent(orderData) {
         if (headerMap["assigned_to"] !== undefined && preservedAssignedTo) row[headerMap["assigned_to"]] = preservedAssignedTo;
         if (headerMap["assigned_name"] !== undefined && preservedAssignedName) row[headerMap["assigned_name"]] = preservedAssignedName;
         if (headerMap["dispatch_status"] !== undefined && preservedDispatchStatus) row[headerMap["dispatch_status"]] = preservedDispatchStatus;
+        if (headerMap["SortOrder"] !== undefined) {
+          row[headerMap["SortOrder"]] = (orderData.sortOrder !== undefined && orderData.sortOrder !== null && orderData.sortOrder !== "")
+            ? orderData.sortOrder
+            : preservedSortOrder;
+        }
         let resolvedUnitPrice =
           (item.unitPrice !== undefined && item.unitPrice !== null && item.unitPrice !== "" && !isNaN(Number(item.unitPrice)))
             ? Number(item.unitPrice)
@@ -2671,6 +2703,57 @@ function reorderProducts(orderedIds) {
   safeSetValues(sheet, 2, 1, newRows);
   invalidateLineCaches({ products: true });
   return true;
+}
+
+function reorderOrders(data) {
+  const updates = Array.isArray(data && data.updates) ? data.updates : [];
+  if (updates.length === 0) return { updatedCount: 0, lastUpdated: String(new Date().getTime()) };
+
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(15000);
+    const sheet = getSheets().ORDERS;
+    const headerMap = ensureHeadersBatch(sheet, ["LastUpdated", "SortOrder"]);
+    const lastUpdatedColIdx = headerMap["LastUpdated"];
+    const sortOrderColIdx = headerMap["SortOrder"];
+
+    const lastRow = sheet.getLastRow();
+    if (lastRow <= 1) return { updatedCount: 0, lastUpdated: String(new Date().getTime()) };
+
+    const sortMap = new Map();
+    updates.forEach(item => {
+      const id = String(item && item.id || '').trim();
+      const val = Number(item && item.sortOrder);
+      if (id && isFinite(val)) {
+        sortMap.set(id, val);
+      }
+    });
+    if (sortMap.size === 0) return { updatedCount: 0, lastUpdated: String(new Date().getTime()) };
+
+    const values = sheet.getDataRange().getValues();
+    const newLastUpdatedTs = String(new Date().getTime());
+    const rowsToUpdate = [];
+    const matchedIds = new Set();
+
+    for (let i = 1; i < values.length; i++) {
+      const rowOrderId = String(values[i][1] || '').trim();
+      if (sortMap.has(rowOrderId)) {
+        values[i][sortOrderColIdx] = sortMap.get(rowOrderId);
+        values[i][lastUpdatedColIdx] = newLastUpdatedTs;
+        rowsToUpdate.push(i + 1);
+        matchedIds.add(rowOrderId);
+      }
+    }
+
+    if (rowsToUpdate.length > 0) {
+      flushUpdatedRows_(sheet, values, rowsToUpdate);
+      invalidateLineCaches({ orders: true });
+    }
+
+    return { updatedCount: matchedIds.size, lastUpdated: newLastUpdatedTs };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function updateCustomer(data) {

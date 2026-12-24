@@ -156,6 +156,7 @@ const App: React.FC = () => {
     handleSaveApiUrl,
     handleForceRetry,
     saveOrderToCloud,
+    saveOrdersSortOrder,
     saveTripsToCloud
   } = useDataSync(addToast, isEditingRef, (id) => onReconciledRef.current?.(id), () => addSyncTaskRef.current);
 
@@ -1213,7 +1214,7 @@ const App: React.FC = () => {
           isWarmingUp={isWarmingUp} isRetrying={isRetrying} isBackgroundSyncing={isBackgroundSyncing}
           layoutMode={layoutMode}
           addToast={addToast} setToasts={setToasts}
-          saveOrderToCloud={saveOrderToCloud} setConflictData={setConflictData}
+          saveOrderToCloud={saveOrderToCloud} saveOrdersSortOrder={saveOrdersSortOrder} setConflictData={setConflictData}
           handleForceRetry={handleForceRetry} requireAuth={auth.requireAuth}
           setActiveTab={setActiveTab} setIsAutoOrderDashboardOpen={setIsAutoOrderDashboardOpen}
           prediction={prediction}

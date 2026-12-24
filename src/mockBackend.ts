@@ -111,6 +111,22 @@ export function setupMockBackend() {
             return new Response(JSON.stringify({ success: true, data: { lastUpdated: now } }), { status: 200 });
           }
 
+          if (action === 'reorderOrders') {
+            let items = getStorage('orders') || [];
+            const updates = Array.isArray(data?.updates) ? data.updates : [];
+            const sortMap = new Map<string, number>();
+            updates.forEach((u: any) => {
+              const id = String(u?.id || '').trim();
+              const val = Number(u?.sortOrder);
+              if (id && Number.isFinite(val)) sortMap.set(id, val);
+            });
+            items = items.map((o: any) =>
+              sortMap.has(String(o.id)) ? { ...o, sortOrder: sortMap.get(String(o.id)), lastUpdated: now } : o
+            );
+            setStorage('orders', items);
+            return new Response(JSON.stringify({ success: true, data: { updatedCount: sortMap.size, lastUpdated: String(now) } }), { status: 200 });
+          }
+
           if (action === 'getOrders') {
             const allOrders = getStorage('orders') || [];
             return new Response(JSON.stringify({ success: true, orders: allOrders }), { status: 200 });

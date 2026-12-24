@@ -325,6 +325,12 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
               source: o.資料來源 || o.source || (String(oid).startsWith('AUTO-') ? '🤖 自動建單' : ''),
               deliveryMethod: o.配送方式 || o.deliveryMethod || (matchedCust?.deliveryMethod || ''),
               trip,
+              sortOrder: (() => {
+                const rawSort = o.SortOrder ?? o.sortOrder ?? o.排序順序;
+                if (rawSort === undefined || rawSort === null || String(rawSort).trim() === '') return undefined;
+                const parsed = Number(rawSort);
+                return Number.isFinite(parsed) ? parsed : undefined;
+              })(),
               isTimeAutoFilled,
               isTripAutoFilled,
               assignedTo: String(o.assigned_to || o.assignedTo || o.指派人員ID || '').trim(),
@@ -733,6 +739,35 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
     }
   };
 
+  const saveOrdersSortOrder = async (updates: { id: string; sortOrder: number }[]): Promise<boolean> => {
+    if (!updates.length) return true;
+    try {
+      const res = await container.orderRepo.reorderOrders(updates);
+      const updatedMap = new Map(updates.map(u => [u.id, u.sortOrder]));
+      const nextTs = Number(res?.lastUpdated) || Date.now();
+      setOrders(prev =>
+        prev.map(o =>
+          updatedMap.has(o.id)
+            ? { ...o, sortOrder: updatedMap.get(o.id), lastUpdated: nextTs, syncStatus: 'synced', pendingAction: undefined, errorMessage: undefined }
+            : o
+        )
+      );
+      broadcastDataChange();
+      return true;
+    } catch (e: any) {
+      if (String(e).includes("UNAUTHORIZED_OR_EXPIRED") || (e?.message && e.message.includes("UNAUTHORIZED_OR_EXPIRED"))) {
+        return false;
+      }
+      const errMsg = e?.message || '排序儲存失敗';
+      const failedIds = new Set(updates.map(u => u.id));
+      setOrders(prev =>
+        prev.map(o => (failedIds.has(o.id) ? { ...o, syncStatus: 'error', errorMessage: errMsg } : o))
+      );
+      addToast(errMsg, 'error');
+      return false;
+    }
+  };
+
   // Helper for saving orders to cloud with Queue
   const saveOrderToCloud = async (
     newOrder: Order, 
@@ -870,6 +905,7 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
     handleSaveApiUrl,
     handleForceRetry,
     saveOrderToCloud,
+    saveOrdersSortOrder,
     saveTripsToCloud
   };
 };
