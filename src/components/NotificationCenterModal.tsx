@@ -15,7 +15,11 @@ import {
   Send,
   ClipboardCheck,
   Edit3,
-  Calendar
+  Calendar,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  FileText
 } from 'lucide-react';
 import {
   Customer,
@@ -194,6 +198,8 @@ export const NotificationCenterModal: React.FC<Props> = ({
   const [activeTab, setActiveTab] = useState<'rules' | 'briefing' | 'settings' | 'logs'>('rules');
   const [editingRule, setEditingRule] = useState<ReminderRule | null>(null);
   const [editingBriefing, setEditingBriefing] = useState<DailyBriefingConfig | null>(null);
+  const [showBriefingLayoutEditor, setShowBriefingLayoutEditor] = useState(false);
+  const [showBriefingAdvanced, setShowBriefingAdvanced] = useState(false);
   const [briefingStaffSearch, setBriefingStaffSearch] = useState('');
   const [dryRunBriefingTarget, setDryRunBriefingTarget] = useState<DailyBriefingConfig | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -414,6 +420,8 @@ export const NotificationCenterModal: React.FC<Props> = ({
 
   const handleCreateBriefing = () => {
     setBriefingStaffSearch('');
+    setShowBriefingLayoutEditor(false);
+    setShowBriefingAdvanced(false);
     setEditingBriefing({
       ...DEFAULT_DAILY_BRIEFING,
       id: `briefing_${Date.now()}`,
@@ -421,7 +429,11 @@ export const NotificationCenterModal: React.FC<Props> = ({
       enabled: true,
       schedule: ['1', '2', '3', '4', '5', '6'],
       timeToNotify: '06:00',
+      briefingMode: 'CUSTOM_TEMPLATE',
       includedCustomerIds: [],
+      customTemplate: '🚚【今日重點出車】{{今日日期}}\n{{總備貨小計}}',
+      customIncludeItemTotals: true,
+      emptyStoreBehavior: 'HIDE_LINE',
       targetStaffIds: [],
       targetStaffNames: {}
     });
@@ -429,6 +441,13 @@ export const NotificationCenterModal: React.FC<Props> = ({
 
   const startEditingBriefing = (target: DailyBriefingConfig) => {
     setBriefingStaffSearch('');
+    setShowBriefingLayoutEditor(false);
+    setShowBriefingAdvanced(
+      target.includeTripInfo === true ||
+        target.includeDeliveryTime === true ||
+        target.watchlistMissingOnlyRegular === false ||
+        target.fallbackToAdminIfUnassigned === false
+    );
     setEditingBriefing({
       ...DEFAULT_DAILY_BRIEFING,
       ...target,
@@ -438,7 +457,96 @@ export const NotificationCenterModal: React.FC<Props> = ({
   };
 
   const cancelEditingBriefing = () => {
+    setShowBriefingLayoutEditor(false);
     setEditingBriefing(null);
+  };
+
+  const BRIEFING_PRESET_META: Record<
+    'driver' | 'admin',
+    {
+      id: string;
+      name: string;
+      subtitle: string;
+      defaultTime: string;
+      groupBy: DailyBriefingConfig['groupBy'];
+      briefingMode: DailyBriefingConfig['briefingMode'];
+    }
+  > = {
+    driver: {
+      id: 'preset_briefing_driver',
+      name: '早班司機出車單',
+      subtitle: '依指派司機自動拆發 · 只發指定店家（自訂排序）',
+      defaultTime: '06:00',
+      groupBy: 'BY_DRIVER',
+      briefingMode: 'CUSTOM_TEMPLATE'
+    },
+    admin: {
+      id: 'preset_briefing_admin',
+      name: '內勤總表',
+      subtitle: '發給預設管理員 · 自動彙整全部店家',
+      defaultTime: '06:30',
+      groupBy: 'BY_TRIP',
+      briefingMode: 'STANDARD_ALL'
+    }
+  };
+
+  const findBriefingForPreset = (kind: 'driver' | 'admin'): DailyBriefingConfig | undefined => {
+    const meta = BRIEFING_PRESET_META[kind];
+    return (
+      dailyBriefings.find(b => b.id === meta.id) ||
+      dailyBriefings.find(b => b.name === meta.name)
+    );
+  };
+
+  const makeBriefingFromPreset = (kind: 'driver' | 'admin', patch?: Partial<DailyBriefingConfig>): DailyBriefingConfig => {
+    const meta = BRIEFING_PRESET_META[kind];
+    const isCustom = meta.briefingMode === 'CUSTOM_TEMPLATE';
+    return {
+      ...DEFAULT_DAILY_BRIEFING,
+      id: meta.id,
+      name: meta.name,
+      enabled: false,
+      schedule: ['1', '2', '3', '4', '5', '6'],
+      timeToNotify: meta.defaultTime,
+      groupBy: meta.groupBy,
+      briefingMode: meta.briefingMode,
+      includedCustomerIds: [],
+      customTemplate: isCustom ? '🚚【今日重點出車】{{今日日期}}\n{{總備貨小計}}' : DEFAULT_DAILY_BRIEFING.customTemplate,
+      customIncludeItemTotals: isCustom,
+      includeItemTotals: true,
+      includeWatchlistMissingCheck: true,
+      watchlistMissingOnlyRegular: true,
+      fallbackToAdminIfUnassigned: true,
+      emptyStoreBehavior: 'HIDE_LINE',
+      targetStaffIds: [],
+      targetStaffNames: {},
+      ...patch
+    };
+  };
+
+  const upsertBriefingPreset = async (
+    kind: 'driver' | 'admin',
+    patch: Partial<DailyBriefingConfig>
+  ) => {
+    const existing = findBriefingForPreset(kind);
+    const updated = existing
+      ? { ...DEFAULT_DAILY_BRIEFING, ...existing, ...patch }
+      : makeBriefingFromPreset(kind, patch);
+    const nextList = existing
+      ? dailyBriefings.map(b => (b.id === existing.id ? updated : b))
+      : [...dailyBriefings, updated];
+    setDailyBriefings(nextList);
+    try {
+      await saveToGas(
+        rules,
+        storeLineChannelToken ?? lineChannelToken,
+        storeLineUserId ?? lineUserId,
+        false,
+        nextList
+      );
+    } catch (e: any) {
+      showToast('儲存簡報設定失敗：' + (e?.message || '網路異常'), 'error');
+    }
   };
 
   const upsertBriefingList = (target: DailyBriefingConfig): { finalized: DailyBriefingConfig; nextList: DailyBriefingConfig[] } => {
@@ -467,11 +575,11 @@ export const NotificationCenterModal: React.FC<Props> = ({
       return false;
     }
     if (target.groupBy === 'SPECIFIC_STAFF' && (!target.targetStaffIds || target.targetStaffIds.length === 0)) {
-      showToast('請先在「簡報分組與接收對象」勾選至少 1 位系統用戶！', 'warning');
+      showToast('請先在「給誰」勾選至少 1 位系統用戶！', 'warning');
       return false;
     }
     if (target.briefingMode === 'CUSTOM_TEMPLATE' && (!target.includedCustomerIds || target.includedCustomerIds.length === 0)) {
-      showToast('請先在「① 添加要通知的店家」至少選取 1 家店家！', 'warning');
+      showToast('請先到「自訂版面與排序」至少挑選 1 家店家！', 'warning');
       return false;
     }
     return true;
@@ -480,7 +588,7 @@ export const NotificationCenterModal: React.FC<Props> = ({
   const handleSaveBriefing = async () => {
     if (!editingBriefing) return;
     if (editingBriefing.groupBy === 'SPECIFIC_STAFF' && (!editingBriefing.targetStaffIds || editingBriefing.targetStaffIds.length === 0)) {
-      showToast('已選擇「指定系統用戶接收」，請至少勾選 1 位接收用戶！', 'warning');
+      showToast('已選擇「指定同仁」，請至少勾選 1 位接收用戶！', 'warning');
       return;
     }
     const { nextList } = upsertBriefingList(editingBriefing);
@@ -492,6 +600,7 @@ export const NotificationCenterModal: React.FC<Props> = ({
         true,
         nextList
       );
+      setShowBriefingLayoutEditor(false);
       setEditingBriefing(null);
       showToast('出車簡報設定已儲存至雲端！', 'success');
     } catch (e: any) {
@@ -1277,7 +1386,7 @@ export const NotificationCenterModal: React.FC<Props> = ({
 
       const rawTpl = targetBriefing.customTemplate || '';
       if (!rawTpl.trim()) {
-        return '（尚未輸入模板內容，請於上方輸入文字並插入店家標籤）';
+        return '（尚未挑選店家或積木，請點「自訂版面與排序」加入內容）';
       }
 
       let rendered = rawTpl
@@ -1421,6 +1530,8 @@ export const NotificationCenterModal: React.FC<Props> = ({
                 // 如果正在編輯或新增規則／出車簡報中，點擊叉叉時「返回卡片列表」
                 if (activeTab === 'rules' && editingRule) {
                   setEditingRule(null);
+                } else if (activeTab === 'briefing' && editingBriefing && showBriefingLayoutEditor) {
+                  setShowBriefingLayoutEditor(false);
                 } else if (activeTab === 'briefing' && editingBriefing) {
                   cancelEditingBriefing();
                 } else {
@@ -1751,212 +1862,259 @@ export const NotificationCenterModal: React.FC<Props> = ({
                 { label: '六', val: '6' }
               ];
 
+              const normalizeTime = (val: string) => {
+                if (val && val.includes(':')) {
+                  const [h, m] = val.split(':');
+                  return `${h.padStart(2, '0')}:${m.padStart(2, '0')}`;
+                }
+                return val;
+              };
 
               const resolveStaffName = (staffId: string, namesMap?: Record<string, string>) => {
                 const found = staffList.find(s => s.userId === staffId);
                 return found?.name || namesMap?.[staffId] || staffId;
               };
 
+              const getRecipientLabel = (b: DailyBriefingConfig) => {
+                if (b.groupBy === 'BY_DRIVER') return '依司機拆發';
+                if (b.groupBy === 'SPECIFIC_STAFF') {
+                  const count = b.targetStaffIds?.length || 0;
+                  return count > 0 ? `指定同仁 ${count} 人` : '尚未指派同仁';
+                }
+                return '預設管理員';
+              };
+
+              // 第一層：列表頁（2 張預設卡 + 其他簡報）
               if (!editingBriefing) {
+                const presetKinds: Array<'driver' | 'admin'> = ['driver', 'admin'];
+                const matchedPresetIds = new Set(
+                  presetKinds
+                    .map(k => findBriefingForPreset(k)?.id)
+                    .filter((id): id is string => Boolean(id))
+                );
+                const otherBriefings = dailyBriefings.filter(
+                  (b, idx) => !matchedPresetIds.has(b.id || `briefing_${idx}`)
+                );
+
                 return (
                   <div className="space-y-4 pb-20">
-                    {dailyBriefings.length === 0 ? (
-                      <div className="bg-white border border-slate-200 rounded-2xl p-6 text-center text-slate-500 text-sm">
-                        尚未建立任何出車簡報，請點擊下方按鈕新增。
+                    {/* 常用簡報預設卡片 */}
+                    <div className="space-y-3">
+                      <div className="flex items-baseline justify-between px-1">
+                        <h3 className="text-xs font-bold text-slate-500">常用簡報</h3>
+                        <span className="text-[11px] text-slate-400">點開關與時間立即生效</span>
                       </div>
-                    ) : (
-                      <AnimatePresence mode="popLayout">
-                        {dailyBriefings.map((briefing, idx) => {
-                          const bId = briefing.id || `briefing_${idx}`;
-                          const assignedIds = briefing.targetStaffIds || [];
-                          const isCustom = briefing.briefingMode === 'CUSTOM_TEMPLATE';
-                          const scheduleLabels = (briefing.schedule || [])
-                            .slice()
-                            .sort((a, b) => Number(a) - Number(b))
-                            .map(v => daysList.find(d => d.val === v)?.label || v)
-                            .join('');
 
-                          const briefingAsRule: ReminderRule = {
-                            id: bId,
-                            name: briefing.name || '每日出車簡報',
-                            schedule: briefing.schedule || [],
-                            conditions: [],
-                            timeToNotify: briefing.timeToNotify || '06:00',
-                            isActive: briefing.enabled
-                          };
+                      {presetKinds.map(kind => {
+                        const meta = BRIEFING_PRESET_META[kind];
+                        const bound = findBriefingForPreset(kind);
+                        const effective = bound || makeBriefingFromPreset(kind);
+                        const isActive = Boolean(bound?.enabled);
+                        const isCustom = effective.briefingMode === 'CUSTOM_TEMPLATE';
+                        const storeCount = (effective.includedCustomerIds || []).length;
+                        const scheduleSummary = summarizeScheduleDays(effective.schedule);
 
-                          return (
-                            <motion.div
-                              layout
-                              key={bId}
-                              initial={{ opacity: 0, scale: 0.95, y: -20 }}
-                              animate={{ opacity: 1, scale: 1, y: 0 }}
-                              exit={{ opacity: 0, scale: 0.9, transition: { duration: 0.15 } }}
-                              transition={{ type: 'spring', stiffness: 300, damping: 25 }}
-                              className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm relative overflow-hidden mb-4"
-                            >
-                              <div className="flex justify-between items-start mb-2 gap-2">
-                                <div className="min-w-0">
-                                  <h3 className="font-bold text-slate-800 text-base flex items-center gap-2 flex-wrap">
-                                    <span className="truncate">{briefing.name || '每日出車簡報'}</span>
-                                    {briefing.enabled ? (
-                                      <span className="text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full font-bold">
-                                        ● 已啟用
-                                      </span>
-                                    ) : (
-                                      <span className="text-[10px] bg-slate-100 text-slate-500 px-2 py-0.5 rounded-full font-bold">
-                                        ○ 未啟用
-                                      </span>
-                                    )}
-                                  </h3>
+                        return (
+                          <div
+                            key={kind}
+                            className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3"
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0">
+                                <h4 className="font-bold text-slate-900 text-base leading-snug">
+                                  {meta.name}
+                                </h4>
+                                <p className="text-xs text-slate-500 mt-0.5">{meta.subtitle}</p>
+                              </div>
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={isActive}
+                                aria-label={isActive ? `停用${meta.name}` : `啟用${meta.name}`}
+                                onClick={() => {
+                                  if (!isActive && isCustom && storeCount === 0) {
+                                    startEditingBriefing(effective);
+                                    setShowBriefingLayoutEditor(true);
+                                    showToast('請先挑選要通知的店家', 'warning');
+                                    return;
+                                  }
+                                  upsertBriefingPreset(kind, { enabled: !isActive });
+                                }}
+                                className={`relative inline-flex h-8 w-14 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                                  isActive ? 'bg-emerald-500' : 'bg-slate-300'
+                                }`}
+                              >
+                                <span
+                                  className={`inline-block h-6 w-6 transform rounded-full bg-white shadow transition-transform ${
+                                    isActive ? 'translate-x-7' : 'translate-x-1'
+                                  }`}
+                                />
+                              </button>
+                            </div>
 
-                                  {/* 排程與模式標籤 */}
-                                  <div className="flex flex-wrap gap-1.5 mt-1.5">
-                                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
-                                      isCustom
-                                        ? 'bg-rose-50 text-rose-700 border-rose-200'
-                                        : 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                                    }`}>
+                            <div className="flex items-center gap-2.5">
+                              <input
+                                type="time"
+                                aria-label={`${meta.name}推播時間`}
+                                value={effective.timeToNotify || meta.defaultTime}
+                                onChange={e => {
+                                  const nextTime = normalizeTime(e.target.value);
+                                  if (!nextTime) return;
+                                  upsertBriefingPreset(kind, { timeToNotify: nextTime });
+                                }}
+                                className="w-32 min-h-[42px] px-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-slate-900 tabular-nums outline-none focus:border-slate-400"
+                              />
+                              <span className="text-xs text-slate-500 truncate tabular-nums">
+                                {scheduleSummary} · {getRecipientLabel(effective)}
+                                {isCustom ? ` · ${storeCount > 0 ? `已選 ${storeCount} 家` : '尚未選店家'}` : ''}
+                              </span>
+                            </div>
+
+                            <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleSendBriefingNow(effective)}
+                                disabled={isSaving}
+                                className="min-h-[38px] px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                              >
+                                <Send className="w-3.5 h-3.5" />
+                                立即發送
+                              </button>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleDryRunBriefing(effective)}
+                                  disabled={isSaving || isDryRunning}
+                                  className="min-h-[38px] px-2.5 text-xs font-semibold text-indigo-600 hover:bg-indigo-50 rounded-lg flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                                >
+                                  <Sparkles className="w-3.5 h-3.5" />
+                                  診斷
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => startEditingBriefing(effective)}
+                                  className="min-h-[38px] px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
+                                >
+                                  編輯
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* 其他出車簡報 */}
+                    {otherBriefings.length > 0 && (
+                      <div className="space-y-3 pt-2">
+                        <h3 className="text-xs font-bold text-slate-500 px-1">其他出車簡報</h3>
+                        <AnimatePresence mode="popLayout">
+                          {otherBriefings.map((briefing, idx) => {
+                            const bId = briefing.id || `briefing_${idx}`;
+                            const isCustom = briefing.briefingMode === 'CUSTOM_TEMPLATE';
+                            const storeCount = (briefing.includedCustomerIds || []).length;
+                            const scheduleSummary = summarizeScheduleDays(briefing.schedule);
+
+                            return (
+                              <motion.div
+                                layout
+                                key={bId}
+                                initial={{ opacity: 0, scale: 0.98, y: -12 }}
+                                animate={{ opacity: 1, scale: 1, y: 0 }}
+                                exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.15 } }}
+                                transition={{ type: 'spring', stiffness: 300, damping: 25 }}
+                                className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3"
+                              >
+                                <div className="flex items-start justify-between gap-3">
+                                  <div className="min-w-0">
+                                    <h4 className="font-bold text-slate-900 text-base truncate">
+                                      {briefing.name || '每日出車簡報'}
+                                    </h4>
+                                    <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                                      {briefing.enabled ? '已啟用' : '未啟用'} · {scheduleSummary} {briefing.timeToNotify || '06:00'} · {getRecipientLabel(briefing)}
+                                    </p>
+                                    <p className="text-[11px] text-slate-400 mt-1">
                                       {isCustom
-                                        ? `✨ 標籤模板 (${(briefing.includedCustomerIds || []).length} 家)`
-                                        : '📋 標準三段式'}
-                                    </span>
-                                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200">
-                                      🕒 週{scheduleLabels || '未設定'} {briefing.timeToNotify || '06:00'}
-                                    </span>
-                                    {(isCustom ? briefing.customIncludeItemTotals === true : briefing.includeItemTotals !== false) && (
-                                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                        📦 含備貨小計
-                                      </span>
-                                    )}
-                                    {briefing.includeTripInfo === true && (
-                                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 border border-amber-200">
-                                        含趟數
-                                      </span>
-                                    )}
-                                    {briefing.includeDeliveryTime === true && (
-                                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 border border-amber-200">
-                                        含配送時間
-                                      </span>
-                                    )}
+                                        ? `只發指定店家（自訂排序） · ${storeCount > 0 ? `已選 ${storeCount} 家` : '尚未選店家'}`
+                                        : '自動彙整全部店家'}
+                                    </p>
                                   </div>
-
-                                  {/* 指派接收對象標籤列 */}
-                                  <div className="flex flex-wrap items-center gap-1.5 mt-2 pt-2 border-t border-slate-100">
-                                    <span className="text-[11px] font-bold text-slate-500">接收對象：</span>
-                                    {briefing.groupBy === 'SPECIFIC_STAFF' ? (
-                                      assignedIds.length > 0 ? (
-                                        assignedIds.map(id => {
-                                          const matchedStaff = staffList.find(s => s.userId === id);
-                                          const unbound = matchedStaff && !matchedStaff.line_user_id;
-                                          return (
-                                            <span
-                                              key={id}
-                                              className={`inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${
-                                                unbound
-                                                  ? 'bg-rose-50 text-rose-700 border-rose-200'
-                                                  : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                              }`}
-                                            >
-                                              <Users className="w-3 h-3" />
-                                              <span>{resolveStaffName(id, briefing.targetStaffNames)}</span>
-                                              {unbound && <span className="text-[10px] opacity-80">(未綁定LINE)</span>}
-                                            </span>
-                                          );
-                                        })
-                                      ) : (
-                                        <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200">
-                                          ⚠️ 尚未指派系統用戶
-                                        </span>
-                                      )
-                                    ) : briefing.groupBy === 'BY_DRIVER' ? (
-                                      <>
-                                        <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                          🚚 依指派司機自動拆發
-                                        </span>
-                                        {briefing.fallbackToAdminIfUnassigned !== false && (
-                                          <span className="inline-flex items-center text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200">
-                                            + 未指派轉管理員
-                                          </span>
-                                        )}
-                                      </>
-                                    ) : (
-                                      <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
-                                        📨 預設管理員／群組 (User ID)
-                                      </span>
-                                    )}
-                                  </div>
-
-                                  <NextRunIndicator rule={briefingAsRule} />
-                                </div>
-
-                                <div className="flex gap-2 items-center shrink-0">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDryRunBriefing(briefing)}
-                                    disabled={isSaving || isDryRunning}
-                                    className="text-indigo-600 text-[11px] px-2 py-1 flex items-center gap-1 bg-indigo-50 hover:bg-indigo-100 rounded-md font-semibold transition-colors disabled:opacity-50"
-                                  >
-                                    <Sparkles className="w-3 h-3" />
-                                    診斷
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => startEditingBriefing(briefing)}
-                                    className="text-amber-600 text-sm font-semibold hover:underline border-l border-slate-200 pl-2"
-                                  >
-                                    編輯
-                                  </button>
                                   <button
                                     type="button"
                                     onClick={() => handleDeleteBriefing(bId)}
-                                    className="text-rose-500 text-sm pl-1 hover:text-rose-700"
+                                    className="p-2 text-slate-400 hover:text-rose-600 rounded-lg cursor-pointer shrink-0"
                                     title="刪除此出車簡報"
                                   >
                                     <Trash2 className="w-4 h-4" />
                                   </button>
                                 </div>
-                              </div>
 
-                              <p className="text-xs text-slate-600 mt-2 bg-slate-50 p-2.5 rounded-xl whitespace-pre-line leading-relaxed max-h-48 overflow-y-auto border border-slate-100">
-                                {calculateBriefingPreview(briefing)}
-                              </p>
-
-                              <div className="mt-3 pt-3 border-t border-slate-100 flex gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => startEditingBriefing(briefing)}
-                                  className="flex-1 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors"
-                                >
-                                  編輯簡報與接收對象
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleSendBriefingNow(briefing)}
-                                  disabled={isSaving}
-                                  className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors shadow-sm disabled:opacity-50"
-                                >
-                                  <Send className="w-3.5 h-3.5" />
-                                  立即發送今日簡報
-                                </button>
-                              </div>
-                            </motion.div>
-                          );
-                        })}
-                      </AnimatePresence>
+                                <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSendBriefingNow(briefing)}
+                                    disabled={isSaving}
+                                    className="min-h-[38px] px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    <Send className="w-3.5 h-3.5" />
+                                    立即發送
+                                  </button>
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDryRunBriefing(briefing)}
+                                      disabled={isSaving || isDryRunning}
+                                      className="min-h-[38px] px-2.5 text-xs font-semibold text-indigo-600 hover:bg-indigo-50 rounded-lg flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                                    >
+                                      <Sparkles className="w-3.5 h-3.5" />
+                                      診斷
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => startEditingBriefing(briefing)}
+                                      className="min-h-[38px] px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
+                                    >
+                                      編輯
+                                    </button>
+                                  </div>
+                                </div>
+                              </motion.div>
+                            );
+                          })}
+                        </AnimatePresence>
+                      </div>
                     )}
 
                     <button
                       type="button"
                       onClick={handleCreateBriefing}
-                      className="w-full py-4 border-2 border-dashed border-slate-300 rounded-2xl text-slate-500 hover:bg-rose-50 hover:border-rose-300 hover:text-rose-600 transition-all flex items-center justify-center gap-2 font-semibold"
+                      className="w-full min-h-[48px] border border-dashed border-slate-300 rounded-2xl text-slate-600 hover:bg-slate-100/80 hover:border-slate-400 transition-colors flex items-center justify-center gap-2 text-sm font-bold cursor-pointer"
                     >
-                      <Plus className="w-5 h-5" />
+                      <Plus className="w-4 h-4" />
                       新增出車簡報
                     </button>
                   </div>
                 );
               }
+
+              // 第三層（方案 B）：獨立「自訂版面與排序」積木子頁
+              if (showBriefingLayoutEditor) {
+                return (
+                  <BriefingTemplateEditor
+                    briefing={editingBriefing}
+                    onChange={setEditingBriefing}
+                    customers={customers}
+                    previewText={calculateBriefingPreview(editingBriefing)}
+                    onBack={() => setShowBriefingLayoutEditor(false)}
+                  />
+                );
+              }
+
+              // 第二層（方案 A）：極簡 3 區塊編輯頁
+              const isCustomMode = editingBriefing.briefingMode === 'CUSTOM_TEMPLATE';
+              const pickedCustomers = (editingBriefing.includedCustomerIds || [])
+                .map(id => customers.find(c => c.id === id))
+                .filter((c): c is Customer => Boolean(c));
 
               const toggleBriefingDay = (dayVal: string) => {
                 const curr = [...(editingBriefing.schedule || [])];
@@ -1985,6 +2143,23 @@ export const NotificationCenterModal: React.FC<Props> = ({
                 });
               };
 
+              const toggleCustomTotals = (checked: boolean) => {
+                let nextTpl = editingBriefing.customTemplate || '';
+                if (!checked && nextTpl.includes('{{總備貨小計}}')) {
+                  nextTpl = nextTpl
+                    .split('\n')
+                    .filter(line => line.trim() !== '{{總備貨小計}}')
+                    .join('\n')
+                    .replace(/\{\{總備貨小計\}\}/g, '')
+                    .trim();
+                }
+                setEditingBriefing({
+                  ...editingBriefing,
+                  customIncludeItemTotals: checked,
+                  customTemplate: nextTpl
+                });
+              };
+
               const filteredStaff = staffList.filter(s => {
                 const q = briefingStaffSearch.trim().toLowerCase();
                 if (!q) return true;
@@ -1994,120 +2169,99 @@ export const NotificationCenterModal: React.FC<Props> = ({
                 );
               });
 
+              const advancedCount =
+                (editingBriefing.includeTripInfo === true ? 1 : 0) +
+                (editingBriefing.includeDeliveryTime === true ? 1 : 0) +
+                (!isCustomMode && editingBriefing.watchlistMissingOnlyRegular === false ? 1 : 0) +
+                (editingBriefing.groupBy === 'BY_DRIVER' && editingBriefing.fallbackToAdminIfUnassigned === false ? 1 : 0);
+
               return (
                 <div className="space-y-4 pb-16">
-                  {/* 編輯頂部返回列 */}
-                  <div className="flex items-center justify-between gap-2 bg-white px-3.5 py-2.5 rounded-2xl border border-slate-200 shadow-sm">
+                  {/* 頂部返回列 */}
+                  <div className="flex items-center justify-between gap-2 bg-white px-3.5 py-2.5 rounded-2xl border border-slate-200">
                     <button
                       type="button"
                       onClick={cancelEditingBriefing}
-                      className="text-xs font-bold text-slate-600 hover:text-slate-900 px-2 py-1 rounded-lg hover:bg-slate-100 transition-colors"
+                      className="text-xs font-bold text-slate-600 hover:text-slate-900 px-2 py-1.5 rounded-lg hover:bg-slate-100 cursor-pointer"
                     >
-                      ← 取消返回列表
+                      ← 返回列表
                     </button>
                     <span className="text-xs font-bold text-rose-600">
                       {dailyBriefings.some(b => b.id === editingBriefing.id) ? '編輯出車簡報' : '新增出車簡報'}
                     </span>
                   </div>
 
-                  {/* 基本名稱、啟用開關與狀態摘要卡 */}
-                  <div className="bg-gradient-to-br from-rose-50 via-amber-50/70 to-white p-4 rounded-2xl border border-rose-200/70 shadow-sm space-y-3">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="flex-1">
-                        <label className="block text-xs font-bold text-slate-500 uppercase tracking-widest mb-1">
-                          簡報名稱
-                        </label>
-                        <input
-                          type="text"
-                          value={editingBriefing.name || ''}
-                          onChange={e => setEditingBriefing({ ...editingBriefing, name: e.target.value })}
-                          placeholder="例如：早班司機出車簡報 / 內勤盯哨總表"
-                          className="w-full px-3 py-2 bg-white border border-rose-200 rounded-xl font-bold text-sm text-slate-800 outline-none focus:ring-2 focus:ring-rose-400"
+                  {/* 名稱 + 啟用開關 */}
+                  <div className="bg-white rounded-2xl p-4 border border-slate-200 flex items-center gap-3">
+                    <div className="flex-1 min-w-0">
+                      <label className="block text-xs font-medium text-slate-500 mb-1">簡報名稱</label>
+                      <input
+                        type="text"
+                        value={editingBriefing.name || ''}
+                        onChange={e => setEditingBriefing({ ...editingBriefing, name: e.target.value })}
+                        placeholder="例如：早班司機出車單"
+                        className="w-full min-h-[44px] px-3 bg-slate-50 border border-slate-200 rounded-xl font-bold text-base text-slate-900 outline-none focus:border-slate-400"
+                      />
+                    </div>
+                    <div className="pt-5 shrink-0">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={editingBriefing.enabled}
+                        aria-label={editingBriefing.enabled ? '停用簡報' : '啟用簡報'}
+                        onClick={() => setEditingBriefing({ ...editingBriefing, enabled: !editingBriefing.enabled })}
+                        className={`relative inline-flex h-8 w-14 items-center rounded-full transition-colors cursor-pointer ${
+                          editingBriefing.enabled ? 'bg-emerald-500' : 'bg-slate-300'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-6 w-6 transform rounded-full bg-white shadow transition-transform ${
+                            editingBriefing.enabled ? 'translate-x-7' : 'translate-x-1'
+                          }`}
                         />
-                      </div>
-                      <div className="pt-5">
-                        <button
-                          type="button"
-                          onClick={() => setEditingBriefing({ ...editingBriefing, enabled: !editingBriefing.enabled })}
-                          className={`shrink-0 px-3 py-2 rounded-xl text-xs font-bold border transition-colors ${
-                            editingBriefing.enabled
-                              ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                              : 'bg-white text-slate-500 border-slate-300'
-                          }`}
-                        >
-                          {editingBriefing.enabled ? '● 已啟用' : '○ 未啟用'}
-                        </button>
-                      </div>
+                      </button>
                     </div>
-
-                    <div className="flex flex-wrap gap-2">
-                      <span className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border ${
-                        watchlistCustomers.length > 0
-                          ? 'bg-amber-100/80 text-amber-800 border-amber-200'
-                          : 'bg-slate-100 text-slate-500 border-slate-200'
-                      }`}>
-                        🚨 易漏盯哨店家：{watchlistCustomers.length} 家
-                      </span>
-                      <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200">
-                        🚚 已綁定 LINE 司機：{boundDriversCount} 人
-                      </span>
-                      {editingBriefing.briefingMode === 'CUSTOM_TEMPLATE' && (
-                        <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 border border-rose-200">
-                          🏷️ 白名單標籤：{(editingBriefing.includedCustomerIds || []).length} 家
-                        </span>
-                      )}
-                    </div>
-
-                    {/* 模式切換：標準全店 vs 自訂標籤模板 */}
-                    <div>
-                      <div className="grid grid-cols-2 gap-1.5 bg-white/80 p-1 rounded-xl border border-rose-200/70">
-                        <button
-                          type="button"
-                          onClick={() => setEditingBriefing({ ...editingBriefing, briefingMode: 'STANDARD_ALL' })}
-                          className={`py-2 px-2 rounded-lg text-xs font-bold transition-all ${
-                            (editingBriefing.briefingMode || 'STANDARD_ALL') === 'STANDARD_ALL'
-                              ? 'bg-slate-800 text-white shadow-sm'
-                              : 'text-slate-600 hover:bg-slate-100'
-                          }`}
-                        >
-                          標準三段式（全部店家）
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEditingBriefing({ ...editingBriefing, briefingMode: 'CUSTOM_TEMPLATE' })}
-                          className={`py-2 px-2 rounded-lg text-xs font-bold transition-all ${
-                            editingBriefing.briefingMode === 'CUSTOM_TEMPLATE'
-                              ? 'bg-rose-600 text-white shadow-sm'
-                              : 'text-slate-600 hover:bg-slate-100'
-                          }`}
-                        >
-                          ✨ 標籤模板（僅傳指定店家）
-                        </button>
-                      </div>
-                    </div>
-
-                    {(editingBriefing.briefingMode || 'STANDARD_ALL') === 'STANDARD_ALL' && watchlistCustomers.length === 0 && (
-                      <div className="text-[11px] text-amber-800 bg-amber-100/60 border border-amber-200 rounded-xl px-3 py-2">
-                        💡 目前尚未標記任何「易漏盯哨」店家；可前往「客戶管理 → 編輯客戶 → 配送與習慣」打開「🚨 易漏盯哨店家」開關，即會自動列入第一段置頂與第三段漏單確認。
-                      </div>
-                    )}
                   </div>
 
-                  {/* 方案 B：標籤模板編輯器 */}
-                  {editingBriefing.briefingMode === 'CUSTOM_TEMPLATE' && (
-                    <BriefingTemplateEditor
-                      briefing={editingBriefing}
-                      onChange={setEditingBriefing}
-                      customers={customers}
-                    />
-                  )}
+                  {/* 模式切換（預設第一項：只發指定店家（自訂排序）） */}
+                  <div className="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-2xl">
+                    <button
+                      type="button"
+                      onClick={() => setEditingBriefing({ ...editingBriefing, briefingMode: 'CUSTOM_TEMPLATE' })}
+                      className={`min-h-[44px] px-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                        isCustomMode
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-500 hover:text-slate-700'
+                      }`}
+                    >
+                      只發指定店家（自訂排序）
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingBriefing({ ...editingBriefing, briefingMode: 'STANDARD_ALL' })}
+                      className={`min-h-[44px] px-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                        !isCustomMode
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-500 hover:text-slate-700'
+                      }`}
+                    >
+                      自動彙整全部店家
+                    </button>
+                  </div>
 
-                  {/* 每日推播排程 */}
-                  <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-3">
-                    <label className="block text-xs font-bold text-slate-500 uppercase tracking-widest">
-                      {editingBriefing.briefingMode === 'CUSTOM_TEMPLATE' ? '④ 每日推播排程' : '① 每日推播排程'}
-                    </label>
-                    <div className="flex flex-wrap gap-2">
+                  {/* 1. 何時發 */}
+                  <section className="bg-white rounded-2xl p-4 border border-slate-200 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                        <Clock className="w-4 h-4 text-slate-500" />
+                        <span>何時發</span>
+                      </h3>
+                      <span className="text-xs text-slate-500 tabular-nums">
+                        {summarizeScheduleDays(editingBriefing.schedule)} · {editingBriefing.timeToNotify || '06:00'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-7 gap-1.5">
                       {daysList.map(d => {
                         const active = (editingBriefing.schedule || []).includes(d.val);
                         return (
@@ -2115,8 +2269,8 @@ export const NotificationCenterModal: React.FC<Props> = ({
                             key={d.val}
                             type="button"
                             onClick={() => toggleBriefingDay(d.val)}
-                            className={`w-9 h-9 rounded-full font-bold text-xs transition-colors ${
-                              active ? 'bg-rose-500 text-white shadow-sm' : 'bg-slate-100 text-slate-400 hover:bg-slate-200'
+                            className={`min-h-[44px] rounded-xl font-bold text-sm transition-colors cursor-pointer ${
+                              active ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
                             }`}
                           >
                             {d.label}
@@ -2124,327 +2278,323 @@ export const NotificationCenterModal: React.FC<Props> = ({
                         );
                       })}
                     </div>
+
                     <div>
-                      <label className="block text-xs font-bold text-slate-500 mb-1">推播時間（建議設整點，系統將於該小時推播一次）</label>
+                      <label className="block text-xs font-medium text-slate-500 mb-1.5">推播時間</label>
                       <input
                         type="time"
                         value={editingBriefing.timeToNotify || '06:00'}
                         onChange={e => {
-                          let val = e.target.value;
-                          if (val && val.includes(':')) {
-                            const [h, m] = val.split(':');
-                            val = `${h.padStart(2, '0')}:${m.padStart(2, '0')}`;
-                          }
+                          const val = normalizeTime(e.target.value);
                           setEditingBriefing({ ...editingBriefing, timeToNotify: val });
                         }}
-                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold"
+                        className="w-full min-h-[44px] px-3 bg-slate-50 border border-slate-200 rounded-xl text-base font-bold text-slate-900 tabular-nums outline-none focus:border-slate-400"
                       />
                     </div>
-                  </div>
+                  </section>
 
-                  {/* 分組與發送對象 */}
-                  <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-3">
-                    <label className="block text-xs font-bold text-slate-500 uppercase tracking-widest">
-                      {editingBriefing.briefingMode === 'CUSTOM_TEMPLATE' ? '⑤ 簡報分組與接收對象' : '② 簡報分組與接收對象'}
-                    </label>
-                    <div className="grid grid-cols-1 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setEditingBriefing({ ...editingBriefing, groupBy: 'BY_DRIVER' })}
-                        className={`p-3 rounded-xl border text-left transition-all ${
-                          editingBriefing.groupBy === 'BY_DRIVER'
-                            ? 'bg-emerald-50 border-emerald-500 ring-1 ring-emerald-500'
-                            : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
-                        }`}
-                      >
-                        <div className="text-sm font-bold text-slate-800 flex items-center justify-between">
-                          <span>👤 依指派司機自動拆發</span>
-                          <span className="text-[10px] bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-md font-bold">推薦現場使用</span>
-                        </div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
-                          每位司機只看自己今日要送的店家與品項；{editingBriefing.briefingMode === 'CUSTOM_TEMPLATE' ? '未指派給該司機的白名單店家會自動隱藏。' : '「盯哨無單確認」會另發給管理員避免干擾司機。'}
-                        </div>
-                      </button>
-
-                      {editingBriefing.groupBy === 'BY_DRIVER' && (
-                        <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 bg-amber-50/70 px-3 py-2 rounded-xl border border-amber-200/70 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={editingBriefing.fallbackToAdminIfUnassigned !== false}
-                            onChange={e => setEditingBriefing({ ...editingBriefing, fallbackToAdminIfUnassigned: e.target.checked })}
-                            className="rounded text-amber-500 focus:ring-amber-500"
-                          />
-                          <span>有未指派司機或司機尚未綁定 LINE 的訂單時，併入管理員摘要中提醒</span>
-                        </label>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => setEditingBriefing({ ...editingBriefing, groupBy: 'SPECIFIC_STAFF' })}
-                        className={`p-3 rounded-xl border text-left transition-all ${
-                          editingBriefing.groupBy === 'SPECIFIC_STAFF'
-                            ? 'bg-amber-50 border-amber-500 ring-1 ring-amber-500'
-                            : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
-                        }`}
-                      >
-                        <div className="text-sm font-bold text-slate-800 flex items-center justify-between gap-2">
-                          <span className="flex items-center gap-1.5">
-                            <Users className="w-4 h-4 text-amber-600" />
-                            👥 指定系統用戶接收（直接勾選指派）
-                          </span>
-                          {(editingBriefing.targetStaffIds || []).length > 0 && (
-                            <span className="text-[10px] bg-amber-100 text-amber-800 px-2 py-0.5 rounded-md font-bold">
-                              已指派 {(editingBriefing.targetStaffIds || []).length} 人
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
-                          從系統帳號列表中直接指派 1 位或多位同仁接收此簡報（不論訂單指派給誰）。
-                        </div>
-                      </button>
-
-                      {editingBriefing.groupBy === 'SPECIFIC_STAFF' && (
-                        <div className="p-3 bg-slate-50 rounded-xl border border-amber-200/80 space-y-2.5">
-                          {/* 已選用戶標籤列 */}
-                          {(editingBriefing.targetStaffIds || []).length > 0 && (
-                            <div className="flex flex-wrap gap-1.5 pb-2 border-b border-slate-200/80">
-                              {(editingBriefing.targetStaffIds || []).map(id => {
-                                const staffObj = staffList.find(s => s.userId === id);
-                                return (
-                                  <span
-                                    key={id}
-                                    className="inline-flex items-center gap-1 bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold px-2.5 py-1 rounded-full"
-                                  >
-                                    <span>👤 {resolveStaffName(id, editingBriefing.targetStaffNames)}</span>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        if (staffObj) {
-                                          toggleBriefingStaff(staffObj);
-                                        } else {
-                                          const nextIds = (editingBriefing.targetStaffIds || []).filter(x => x !== id);
-                                          const nextNames = { ...(editingBriefing.targetStaffNames || {}) };
-                                          delete nextNames[id];
-                                          setEditingBriefing({ ...editingBriefing, targetStaffIds: nextIds, targetStaffNames: nextNames });
-                                        }
-                                      }}
-                                      className="text-amber-700 hover:text-rose-600"
-                                      title="移除指派"
-                                    >
-                                      <X className="w-3 h-3" />
-                                    </button>
-                                  </span>
-                                );
-                              })}
-                            </div>
-                          )}
-
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-bold text-slate-600">系統用戶列表（點選指派接收）：</span>
-                            <div className="flex items-center gap-2">
-                              <span className="text-[11px] text-slate-400">
-                                已綁定 {boundDriversCount} / {staffList.length} 人
-                              </span>
-                              <button
-                                type="button"
-                                onClick={loadStaffList}
-                                disabled={isLoadingStaff}
-                                className="text-[11px] font-bold text-amber-700 hover:text-amber-900 bg-white border border-amber-200 px-2 py-0.5 rounded-md flex items-center gap-1 disabled:opacity-50"
-                                title="重新整理系統用戶列表"
-                              >
-                                <RefreshCw className={`w-3 h-3 ${isLoadingStaff ? 'animate-spin' : ''}`} />
-                                重新載入
-                              </button>
-                            </div>
-                          </div>
-
-                          {staffList.length > 4 && (
-                            <input
-                              type="text"
-                              value={briefingStaffSearch}
-                              onChange={e => setBriefingStaffSearch(e.target.value)}
-                              placeholder="🔍 搜尋系統用戶姓名或帳號..."
-                              className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs outline-none focus:ring-1 focus:ring-amber-400"
-                            />
-                          )}
-
-                          {isLoadingStaff && staffList.length === 0 ? (
-                            <div className="text-xs text-slate-500 py-2 flex items-center gap-1.5">
-                              <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-600" />
-                              正在載入系統用戶列表...
-                            </div>
-                          ) : staffList.length === 0 ? (
-                            <div className="text-xs text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-2">
-                              {staffLoadError
-                                ? `載入失敗：${staffLoadError}（請確認登入帳號具備管理員／領班權限，或點右上「重新載入」）`
-                                : '目前尚無可用的系統用戶資料（請先於「權限設定」確認已建立帳號，並點右上「重新載入」）。'}
-                            </div>
-                          ) : filteredStaff.length === 0 ? (
-                            <div className="text-xs text-slate-400 py-2">找不到符合「{briefingStaffSearch}」的系統用戶</div>
-                          ) : (
-                            <div className="grid grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-0.5">
-                              {filteredStaff.map(s => {
-                                const isSelected = (editingBriefing.targetStaffIds || []).includes(s.userId);
-                                const hasLine = Boolean(s.line_user_id);
-                                return (
-                                  <button
-                                    key={s.userId}
-                                    type="button"
-                                    disabled={!hasLine}
-                                    onClick={() => toggleBriefingStaff(s)}
-                                    className={`text-left px-2.5 py-2 rounded-lg text-xs border transition-all ${
-                                      !hasLine
-                                        ? 'bg-slate-100 text-slate-400 border-slate-200 opacity-65 cursor-not-allowed'
-                                        : isSelected
-                                        ? 'bg-amber-50 border-amber-500 text-amber-900 font-bold ring-1 ring-amber-500'
-                                        : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
-                                    }`}
-                                  >
-                                    <div className="flex items-center justify-between gap-1">
-                                      <span className="truncate font-semibold">{s.name}</span>
-                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 shrink-0">
-                                        {getRoleLabel(s.role)}
-                                      </span>
-                                    </div>
-                                    <div className="text-[10px] mt-0.5">
-                                      {hasLine ? '✅ 已綁定 LINE' : '未綁定 LINE（需先綁定）'}
-                                    </div>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => setEditingBriefing({ ...editingBriefing, groupBy: 'BY_TRIP' })}
-                        className={`p-3 rounded-xl border text-left transition-all ${
-                          editingBriefing.groupBy === 'BY_TRIP'
-                            ? 'bg-indigo-50 border-indigo-500 ring-1 ring-indigo-500'
-                            : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
-                        }`}
-                      >
-                        <div className="text-sm font-bold text-slate-800">
-                          {editingBriefing.briefingMode === 'CUSTOM_TEMPLATE' ? '📨 統一發給預設管理員／群組' : '🚚 依車趟彙整總表（發給預設管理員／群組）'}
-                        </div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
-                          {editingBriefing.briefingMode === 'CUSTOM_TEMPLATE'
-                            ? '依您編輯的模板格式，將白名單店家今日訂單統一發給 LINE 設定內的預設 User ID。'
-                            : '將今日全部訂單依車趟（第一趟、第二趟...）與時間排序，統一發給 LINE 設定內的預設 User ID。'}
-                        </div>
-                      </button>
+                  {/* 2. 給誰 */}
+                  <section className="bg-white rounded-2xl p-4 border border-slate-200 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                        <Users className="w-4 h-4 text-slate-500" />
+                        <span>給誰</span>
+                      </h3>
+                      <span className="text-xs text-slate-500 tabular-nums">已綁定 LINE {boundDriversCount} 人</span>
                     </div>
-                  </div>
 
-                  {/* 標準模式才顯示的三段式開關 */}
-                  {(editingBriefing.briefingMode || 'STANDARD_ALL') === 'STANDARD_ALL' && (
-                    <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-2.5">
-                      <label className="block text-xs font-bold text-slate-500 uppercase tracking-widest mb-1">
-                        ③ 簡報內容開關
-                      </label>
-                      <label className="flex items-center gap-2.5 text-xs font-semibold text-slate-700 bg-slate-50 px-3 py-2.5 rounded-xl border border-slate-200/70 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={editingBriefing.includeItemTotals !== false}
-                          onChange={e => setEditingBriefing({ ...editingBriefing, includeItemTotals: e.target.checked })}
-                          className="rounded text-emerald-600 focus:ring-emerald-500"
-                        />
-                        <span>附上「📦 總備貨量小計」（依今日品項自動加總斤數/數量）</span>
-                      </label>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: 'BY_DRIVER', label: '依司機拆發', hint: '各看各的單' },
+                          { id: 'BY_TRIP', label: '管理員', hint: '預設帳號' },
+                          { id: 'SPECIFIC_STAFF', label: '指定同仁', hint: '自行勾選' }
+                        ] as const
+                      ).map(opt => {
+                        const active = editingBriefing.groupBy === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setEditingBriefing({ ...editingBriefing, groupBy: opt.id })}
+                            className={`min-h-[56px] px-2 py-2.5 rounded-xl border text-center transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-slate-900 border-slate-900 text-white'
+                                : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            <div className="text-sm font-bold whitespace-nowrap">{opt.label}</div>
+                            <div className={`text-[11px] mt-0.5 whitespace-nowrap ${active ? 'text-slate-300' : 'text-slate-500'}`}>
+                              {opt.hint}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
 
-                      <label className="flex items-center gap-2.5 text-xs font-semibold text-slate-700 bg-slate-50 px-3 py-2.5 rounded-xl border border-slate-200/70 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={editingBriefing.includeWatchlistMissingCheck !== false}
-                          onChange={e => setEditingBriefing({ ...editingBriefing, includeWatchlistMissingCheck: e.target.checked })}
-                          className="rounded text-rose-500 focus:ring-rose-500"
-                        />
-                        <span>附上「❓ 第三段｜盯哨店家今日無單確認」（傳送給管理員）</span>
-                      </label>
+                    {editingBriefing.groupBy === 'SPECIFIC_STAFF' && (
+                      <div className="pt-2 border-t border-slate-100 space-y-2.5">
+                        {(editingBriefing.targetStaffIds || []).length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {(editingBriefing.targetStaffIds || []).map(id => {
+                              const staffObj = staffList.find(s => s.userId === id);
+                              return (
+                                <span
+                                  key={id}
+                                  className="inline-flex items-center gap-1 bg-amber-50 text-amber-900 border border-amber-200 text-xs font-bold px-2.5 py-1 rounded-lg"
+                                >
+                                  <span>{resolveStaffName(id, editingBriefing.targetStaffNames)}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (staffObj) {
+                                        toggleBriefingStaff(staffObj);
+                                      } else {
+                                        const nextIds = (editingBriefing.targetStaffIds || []).filter(x => x !== id);
+                                        const nextNames = { ...(editingBriefing.targetStaffNames || {}) };
+                                        delete nextNames[id];
+                                        setEditingBriefing({ ...editingBriefing, targetStaffIds: nextIds, targetStaffNames: nextNames });
+                                      }
+                                    }}
+                                    className="text-amber-700 hover:text-rose-600 cursor-pointer"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
 
-                      {editingBriefing.includeWatchlistMissingCheck !== false && (
-                        <label className="flex items-center gap-2 ml-4 text-[11px] font-semibold text-slate-600 bg-rose-50/60 px-3 py-2 rounded-xl border border-rose-200/70 cursor-pointer">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs text-slate-500">勾選接收同仁</span>
+                          <button
+                            type="button"
+                            onClick={loadStaffList}
+                            disabled={isLoadingStaff}
+                            className="text-xs font-bold text-slate-600 hover:text-slate-900 flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                          >
+                            <RefreshCw className={`w-3 h-3 ${isLoadingStaff ? 'animate-spin' : ''}`} />
+                            重新載入
+                          </button>
+                        </div>
+
+                        {staffList.length > 4 && (
+                          <input
+                            type="text"
+                            value={briefingStaffSearch}
+                            onChange={e => setBriefingStaffSearch(e.target.value)}
+                            placeholder="搜尋姓名或帳號..."
+                            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:border-slate-400"
+                          />
+                        )}
+
+                        {isLoadingStaff && staffList.length === 0 ? (
+                          <p className="text-xs text-slate-400 py-2">正在載入系統用戶列表...</p>
+                        ) : staffList.length === 0 ? (
+                          <div className="text-xs text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                            {staffLoadError ? `載入失敗：${staffLoadError}` : '尚無可用的系統用戶資料'}
+                          </div>
+                        ) : filteredStaff.length === 0 ? (
+                          <p className="text-xs text-slate-400 py-2">找不到符合「{briefingStaffSearch}」的用戶</p>
+                        ) : (
+                          <div className="grid grid-cols-2 gap-2 max-h-44 overflow-y-auto">
+                            {filteredStaff.map(s => {
+                              const isSelected = (editingBriefing.targetStaffIds || []).includes(s.userId);
+                              const hasLine = Boolean(s.line_user_id);
+                              return (
+                                <button
+                                  key={s.userId}
+                                  type="button"
+                                  disabled={!hasLine}
+                                  onClick={() => toggleBriefingStaff(s)}
+                                  className={`min-h-[48px] text-left px-3 py-2 rounded-xl text-xs border transition-colors ${
+                                    !hasLine
+                                      ? 'bg-slate-50 text-slate-400 border-slate-200 opacity-60 cursor-not-allowed'
+                                      : isSelected
+                                      ? 'bg-amber-50 border-amber-500 text-amber-900 font-bold cursor-pointer'
+                                      : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300 cursor-pointer'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span className="truncate font-semibold">{s.name}</span>
+                                    <span className="text-[10px] text-slate-400 shrink-0">{getRoleLabel(s.role)}</span>
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 mt-0.5">{hasLine ? '已綁定' : '未綁定'}</div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </section>
+
+                  {/* 3. 要帶哪些資料 */}
+                  <section className="bg-white rounded-2xl p-4 border border-slate-200 space-y-3">
+                    <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                      <FileText className="w-4 h-4 text-slate-500" />
+                      <span>要帶哪些資料</span>
+                    </h3>
+
+                    {isCustomMode ? (
+                      <div className="space-y-3">
+                        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="text-sm font-bold text-slate-800">
+                              {pickedCustomers.length > 0
+                                ? `已選 ${pickedCustomers.length} 家店家`
+                                : '尚未挑選店家'}
+                            </div>
+                            <p className="text-xs text-slate-500 mt-0.5 truncate">
+                              {pickedCustomers.length > 0
+                                ? pickedCustomers.slice(0, 3).map(c => c.name).join('、') + (pickedCustomers.length > 3 ? '…' : '')
+                                : '點右側按鈕挑選店家與調整排序'}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setShowBriefingLayoutEditor(true)}
+                            className="shrink-0 min-h-[40px] px-3.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer"
+                          >
+                            自訂版面與排序 →
+                          </button>
+                        </div>
+
+                        <label className="flex items-center justify-between gap-3 py-1 text-sm text-slate-700 cursor-pointer">
+                          <span>附上總備貨量小計</span>
                           <input
                             type="checkbox"
-                            checked={editingBriefing.watchlistMissingOnlyRegular !== false}
-                            onChange={e => setEditingBriefing({ ...editingBriefing, watchlistMissingOnlyRegular: e.target.checked })}
-                            className="rounded text-rose-500 focus:ring-rose-500"
+                            checked={editingBriefing.customIncludeItemTotals === true}
+                            onChange={e => toggleCustomTotals(e.target.checked)}
+                            className="w-5 h-5 rounded accent-slate-900 cursor-pointer"
                           />
-                          <span>僅檢查「固定預訂客 (regular)」，排除臨時散客／偶爾叫貨避免誤報</span>
                         </label>
-                      )}
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        <label className="flex items-center justify-between gap-3 py-1 text-sm text-slate-700 cursor-pointer">
+                          <span>附上總備貨量小計</span>
+                          <input
+                            type="checkbox"
+                            checked={editingBriefing.includeItemTotals !== false}
+                            onChange={e => setEditingBriefing({ ...editingBriefing, includeItemTotals: e.target.checked })}
+                            className="w-5 h-5 rounded accent-slate-900 cursor-pointer"
+                          />
+                        </label>
+                        <label className="flex items-center justify-between gap-3 py-1 text-sm text-slate-700 cursor-pointer">
+                          <span>附上易漏盯哨無單確認（發管理員）</span>
+                          <input
+                            type="checkbox"
+                            checked={editingBriefing.includeWatchlistMissingCheck !== false}
+                            onChange={e => setEditingBriefing({ ...editingBriefing, includeWatchlistMissingCheck: e.target.checked })}
+                            className="w-5 h-5 rounded accent-slate-900 cursor-pointer"
+                          />
+                        </label>
+                      </div>
+                    )}
 
-                      <div className="bg-slate-50 px-3 py-2.5 rounded-xl border border-slate-200/70 space-y-2">
-                        <div className="text-[11px] font-bold text-slate-500">
-                          店家明細附加欄位（選填，預設不顯示）：
-                        </div>
+                    <div className="pt-3 border-t border-slate-100">
+                      <div className="text-xs font-medium text-slate-500 mb-1.5">LINE 訊息預覽</div>
+                      <pre className="text-xs text-slate-700 leading-relaxed whitespace-pre-wrap font-sans bg-slate-50 p-3 rounded-xl max-h-44 overflow-y-auto">
+                        {calculateBriefingPreview(editingBriefing)}
+                      </pre>
+                    </div>
+                  </section>
+
+                  {/* 折疊式進階設定 */}
+                  <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setShowBriefingAdvanced(v => !v)}
+                      className="w-full min-h-[52px] px-4 py-3 flex items-center justify-between text-left hover:bg-slate-50 cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        {showBriefingAdvanced ? (
+                          <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+                        ) : (
+                          <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+                        )}
+                        <span className="text-sm font-bold text-slate-800 whitespace-nowrap">進階設定</span>
+                        <span className="text-xs text-slate-400 truncate">
+                          {advancedCount > 0 ? `已調整 ${advancedCount} 項` : '趟數、配送時間、例外處理'}
+                        </span>
+                      </div>
+                    </button>
+
+                    {showBriefingAdvanced && (
+                      <div className="px-4 pb-4 pt-3 border-t border-slate-100 space-y-3">
                         <div className="grid grid-cols-2 gap-2">
-                          <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 bg-white px-2.5 py-2 rounded-lg border border-slate-200 cursor-pointer hover:border-amber-300 transition-colors">
+                          <label className="flex items-center gap-2 text-xs font-medium text-slate-700 bg-slate-50 px-3 py-2.5 rounded-xl border border-slate-200 cursor-pointer">
                             <input
                               type="checkbox"
                               checked={editingBriefing.includeTripInfo === true}
                               onChange={e => setEditingBriefing({ ...editingBriefing, includeTripInfo: e.target.checked })}
-                              className="rounded text-amber-600 focus:ring-amber-500"
+                              className="rounded accent-slate-900"
                             />
                             <span>顯示趟數資訊</span>
                           </label>
-                          <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 bg-white px-2.5 py-2 rounded-lg border border-slate-200 cursor-pointer hover:border-amber-300 transition-colors">
+                          <label className="flex items-center gap-2 text-xs font-medium text-slate-700 bg-slate-50 px-3 py-2.5 rounded-xl border border-slate-200 cursor-pointer">
                             <input
                               type="checkbox"
                               checked={editingBriefing.includeDeliveryTime === true}
                               onChange={e => setEditingBriefing({ ...editingBriefing, includeDeliveryTime: e.target.checked })}
-                              className="rounded text-amber-600 focus:ring-amber-500"
+                              className="rounded accent-slate-900"
                             />
                             <span>顯示配送時間</span>
                           </label>
                         </div>
-                      </div>
-                    </div>
-                  )}
 
-                  {/* 即時排版預覽 */}
-                  <div className="bg-blue-50/50 p-4 rounded-2xl border border-blue-100/70">
-                    <h4 className="text-xs font-bold text-blue-800 flex items-center gap-1.5 mb-2">
-                      <ClipboardCheck className="w-4 h-4" />
-                      {editingBriefing.briefingMode === 'CUSTOM_TEMPLATE' ? '客製化標籤模板即時預覽（範例貨量）' : '固定三段式 LINE 簡報排版預覽'}
-                    </h4>
-                    <pre className="text-xs text-slate-700 leading-relaxed whitespace-pre-wrap font-sans bg-white/85 p-3 rounded-xl border border-blue-100">
-                      {calculateBriefingPreview(editingBriefing)}
-                    </pre>
+                        {editingBriefing.groupBy === 'BY_DRIVER' && (
+                          <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={editingBriefing.fallbackToAdminIfUnassigned !== false}
+                              onChange={e => setEditingBriefing({ ...editingBriefing, fallbackToAdminIfUnassigned: e.target.checked })}
+                              className="rounded accent-slate-900"
+                            />
+                            <span>未指派司機或未綁定 LINE 時併入管理員摘要</span>
+                          </label>
+                        )}
+
+                        {!isCustomMode && editingBriefing.includeWatchlistMissingCheck !== false && (
+                          <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={editingBriefing.watchlistMissingOnlyRegular !== false}
+                              onChange={e => setEditingBriefing({ ...editingBriefing, watchlistMissingOnlyRegular: e.target.checked })}
+                              className="rounded accent-slate-900"
+                            />
+                            <span>無單確認僅檢查固定預訂客（排除臨時散客）</span>
+                          </label>
+                        )}
+
+                        <p className="text-xs text-slate-500 bg-slate-50 rounded-xl px-3 py-2">
+                          目前易漏盯哨店家：{watchlistCustomers.length} 家（可至「客戶管理 → 編輯客戶」調整）。
+                        </p>
+                      </div>
+                    )}
                   </div>
 
-                  {/* 操作按鈕區 */}
-                  <div className="flex flex-col gap-2 pt-1">
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={handleSaveBriefing}
-                        disabled={isSaving}
-                        className="flex-1 py-2.5 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-sm font-bold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
-                      >
-                        <Save className="w-4 h-4" />
-                        儲存簡報設定
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDryRunBriefing(editingBriefing)}
-                        disabled={isSaving || isDryRunning}
-                        className="flex-1 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-bold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
-                      >
-                        <Sparkles className="w-4 h-4" />
-                        預覽今日簡報 (Dry-Run)
-                      </button>
-                    </div>
+                  {/* 底部操作列（只留 2 顆：試算預覽 + 儲存） */}
+                  <div className="flex gap-3 pt-2 pb-6">
                     <button
                       type="button"
-                      onClick={() => handleSendBriefingNow(editingBriefing)}
-                      disabled={isSaving}
-                      className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold flex items-center justify-center gap-1.5 transition-colors shadow-sm disabled:opacity-50"
+                      onClick={() => handleDryRunBriefing(editingBriefing)}
+                      disabled={isSaving || isDryRunning}
+                      className="flex-1 min-h-[48px] bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-sm flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
                     >
-                      <Send className="w-4 h-4" />
-                      立即發送今日出車簡報
+                      <Sparkles className="w-4 h-4" />
+                      試算預覽
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSaveBriefing}
+                      disabled={isSaving}
+                      className="flex-1 min-h-[48px] bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold text-sm flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Save className="w-4 h-4" />
+                      儲存
                     </button>
                   </div>
                 </div>
