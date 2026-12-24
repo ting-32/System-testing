@@ -192,6 +192,7 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
 
   const [isInitialLoading, setIsInitialLoading] = useState(true);
   const [isBackgroundSyncing, setIsBackgroundSyncing] = useState(false);
+  const [lastSilentSyncAt, setLastSilentSyncAt] = useState<number>(0);
   const [isSaving, setIsSaving] = useState(false);
   const isSavingRef = useRef(false);
   const isSyncingRef = useRef(false);
@@ -502,7 +503,7 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
         if (!isSilent) {
           addToast('雲端資料已同步完成 (近90天)', 'success');
         } else {
-          addToast(`已更新至最新資料`, 'success');
+          setLastSilentSyncAt(Date.now());
         }
       } 
     } catch (e: any) { 
@@ -859,6 +860,7 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
     trips, setTrips,
     isInitialLoading, setIsInitialLoading,
     isBackgroundSyncing, setIsBackgroundSyncing,
+    lastSilentSyncAt,
     isSaving, setIsSaving,
     conflictData, setConflictData,
     syncData,

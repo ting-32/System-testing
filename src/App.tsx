@@ -147,6 +147,7 @@ const App: React.FC = () => {
     trips, setTrips,
     isInitialLoading,
     isBackgroundSyncing,
+    lastSilentSyncAt,
     isSaving, setIsSaving,
     conflictData, setConflictData,
     syncData,
@@ -1167,6 +1168,7 @@ const App: React.FC = () => {
 
       <Header
         isBackgroundSyncing={isBackgroundSyncing}
+        lastSilentSyncAt={lastSilentSyncAt}
         isInitialLoading={isInitialLoading}
         isUnlocked={auth.isUnlocked}
         setIsUnlocked={auth.setIsUnlocked}
