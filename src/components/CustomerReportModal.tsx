@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { showToast } from '../utils/toast';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Printer, Calendar, FileText, Building2 } from 'lucide-react';
+import { X, Printer, Calendar, FileText, Building2, SlidersHorizontal } from 'lucide-react';
 import { Customer, Order, Product, OrderStatus } from '../types';
 import { 
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer,
@@ -12,6 +12,7 @@ import { ReportHeroSection } from './reports/ReportHeroSection';
 import { ReportAggregatedTable } from './reports/ReportAggregatedTable';
 import { escapeHtml } from '../utils/sanitize';
 import { MorandiSelect } from './ui/MorandiSelect';
+import { MorandiMonthPicker } from './ui/MorandiMonthPicker';
 
 const COLORS = ['#5b7a8c', '#a8b8c2', '#d9e0e5', '#899da9', '#cbd5db', '#718c9e'];
 
@@ -39,10 +40,25 @@ export const CustomerReportModal: React.FC<CustomerReportModalProps> = ({
   const [activeTab, setActiveTab] = useState<'invoice' | 'analytics'>('invoice');
 
   const [activeDate, setActiveDate] = useState<string>('');
+  const [showPrintOptions, setShowPrintOptions] = useState(false);
+  const [onlyOrderDays, setOnlyOrderDays] = useState(false);
+  const [headerHeight, setHeaderHeight] = useState(64);
+  const headerRef = useRef<HTMLDivElement>(null);
   const dateDOMRefs = useRef(new Map<string, HTMLDivElement>());
   const isScrollingRef = useRef(false);
 
   const customer = customers.find(c => c.name === customerName);
+
+  useEffect(() => {
+    if (!isOpen || !headerRef.current) return;
+    const el = headerRef.current;
+    const update = () => setHeaderHeight(Math.ceil(el.getBoundingClientRect().height));
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [isOpen, showPrintOptions, reportType]);
 
   const reportOrders = useMemo(() => {
     return orders.filter(o => 
@@ -455,99 +471,180 @@ export const CustomerReportModal: React.FC<CustomerReportModalProps> = ({
         className="fixed inset-0 z-[60] bg-slate-50 overflow-y-auto print:bg-white modal-container"
       >
         {/* Sticky Header (Hidden in Print) */}
-        <div className="sticky top-0 z-20 bg-white border-b border-gray-100 shadow-sm px-4 py-3 flex items-center justify-between print:hidden">
-          <div className="flex items-center gap-3">
-             <button onClick={onClose} className="p-2 bg-gray-50 rounded-full text-gray-500 hover:bg-gray-100"><X className="w-5 h-5" /></button>
-             <h2 className="text-lg font-extrabold text-slate-800 tracking-tight">對帳單預覽</h2>
+        <div
+          ref={headerRef}
+          className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-[#EAE6DD] shadow-[0_2px_10px_-4px_rgba(62,60,58,0.08)] print:hidden"
+        >
+          <div className="px-4 py-2.5 sm:py-3 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+            {/* 第一列：返回 + 標題 + 手機版快捷按鈕 */}
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="關閉對帳單預覽"
+                  className="w-9 h-9 rounded-xl bg-[#F4F2EC] hover:bg-[#EAE7DF] flex items-center justify-center text-morandi-charcoal shrink-0 transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+                <h2 className="text-base sm:text-lg font-extrabold text-morandi-charcoal tracking-tight whitespace-nowrap truncate">
+                  對帳單預覽
+                </h2>
+              </div>
+
+              {/* 手機版右側：列印選項切換 + 精簡列印按鈕 */}
+              <div className="flex sm:hidden items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowPrintOptions((prev) => !prev)}
+                  aria-label="列印顯示選項"
+                  className={`h-9 px-2.5 rounded-xl text-xs font-bold border flex items-center gap-1 whitespace-nowrap transition-colors ${
+                    showPrintOptions
+                      ? 'bg-[#EEF2F5] border-morandi-blue/40 text-morandi-blue'
+                      : 'bg-[#FAF9F6] border-[#E4E0D8] text-morandi-pebble'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  選項
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePrint}
+                  className="h-9 px-3 bg-morandi-blue hover:bg-[#4B6070] text-white rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shadow-sm transition-colors"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  列印
+                </button>
+              </div>
+            </div>
+
+            {/* 第二列（手機）／右側（桌機）：月報/年報 + 日期選擇 + 桌機列印 */}
+            <div className="flex items-center gap-2 sm:shrink-0">
+              <div className="flex bg-[#F2F0E9] p-1 rounded-xl shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setReportType('month')}
+                  className={`px-3 py-1.5 text-xs sm:text-sm font-bold rounded-lg whitespace-nowrap transition-all ${
+                    reportType === 'month'
+                      ? 'bg-white text-morandi-blue shadow-sm'
+                      : 'text-morandi-pebble hover:text-morandi-charcoal'
+                  }`}
+                >
+                  月報
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReportType('year')}
+                  className={`px-3 py-1.5 text-xs sm:text-sm font-bold rounded-lg whitespace-nowrap transition-all ${
+                    reportType === 'year'
+                      ? 'bg-white text-morandi-blue shadow-sm'
+                      : 'text-morandi-pebble hover:text-morandi-charcoal'
+                  }`}
+                >
+                  年報
+                </button>
+              </div>
+
+              {reportType === 'month' ? (
+                <MorandiMonthPicker
+                  value={reportMonth}
+                  onChange={setReportMonth}
+                  className="flex-1 sm:flex-none sm:w-[164px] min-w-0"
+                  triggerClassName="w-full h-9 sm:h-10 px-3 bg-[#FAF9F6] border border-[#E4E0D8] rounded-xl text-xs sm:text-sm font-bold text-morandi-charcoal hover:border-[#CFCAC0] focus:bg-white focus:border-morandi-blue focus:ring-2 focus:ring-morandi-blue/15 outline-none transition-all"
+                />
+              ) : (
+                <div className="relative flex-1 sm:flex-none sm:w-[132px] min-w-0">
+                  <MorandiSelect
+                    value={reportYear}
+                    onChange={setReportYear}
+                    sheetTitle="選擇報表年份"
+                    searchable={false}
+                    menuMinWidth={128}
+                    options={Array.from({ length: 11 }, (_, i) => {
+                      const y = (new Date().getFullYear() - 5 + i).toString();
+                      return { value: y, label: `${y}年` };
+                    })}
+                    triggerClassName="w-full h-9 sm:h-10 pl-9 pr-3 bg-[#FAF9F6] rounded-xl text-xs sm:text-sm font-bold text-morandi-charcoal border border-[#E4E0D8] outline-none hover:border-[#CFCAC0] focus:border-morandi-blue focus:ring-2 focus:ring-morandi-blue/20 transition-all"
+                  />
+                  <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-morandi-pebble pointer-events-none" />
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={handlePrint}
+                className="hidden sm:flex items-center gap-2 h-10 px-4 bg-morandi-blue text-white rounded-xl text-sm font-bold shadow-sm hover:bg-[#4B6070] whitespace-nowrap transition-colors shrink-0"
+              >
+                <Printer className="w-4 h-4" /> 列印 / PDF
+              </button>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-             <div className="flex bg-slate-100 p-1 rounded-xl">
-               <button 
-                 onClick={() => setReportType('month')}
-                 className={`px-3 py-1.5 text-sm font-bold rounded-lg transition-colors ${reportType === 'month' ? 'bg-white text-morandi-blue shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
-               >
-                 月報
-               </button>
-               <button 
-                 onClick={() => setReportType('year')}
-                 className={`px-3 py-1.5 text-sm font-bold rounded-lg transition-colors ${reportType === 'year' ? 'bg-white text-morandi-blue shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
-               >
-                 年報
-               </button>
-             </div>
-             
-             {reportType === 'month' ? (
-               <div className="relative">
-                 <input 
-                   type="month" 
-                   className="pl-9 pr-3 py-2 bg-morandi-oatmeal/50 rounded-xl text-sm font-bold border border-slate-100 outline-none focus:ring-2 focus:ring-morandi-blue transition-all"
-                   value={reportMonth}
-                   onChange={e => setReportMonth(e.target.value)}
-                 />
-                 <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-               </div>
-             ) : (
-               <div className="relative">
-                 <MorandiSelect
-                   value={reportYear}
-                   onChange={setReportYear}
-                   sheetTitle="選擇報表年份"
-                   searchable={false}
-                   menuMinWidth={128}
-                   options={Array.from({ length: 11 }, (_, i) => {
-                     const y = (new Date().getFullYear() - 5 + i).toString();
-                     return { value: y, label: `${y}年` };
-                   })}
-                   triggerClassName="pl-9 pr-3 py-2 bg-morandi-oatmeal/50 rounded-xl text-sm font-bold text-morandi-charcoal border border-slate-100 outline-none hover:border-[#CFCAC0] focus:border-morandi-blue focus:ring-2 focus:ring-morandi-blue/20 transition-all min-w-[116px]"
-                 />
-                 <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
-               </div>
-             )}
-             <button onClick={handlePrint} className="flex items-center gap-2 px-4 py-2 bg-morandi-blue text-white rounded-xl text-sm font-bold shadow-md hover:bg-slate-600 transition-colors">
-               <Printer className="w-4 h-4" /> 列印 / PDF
-             </button>
-          </div>
+
+          {/* 手機版可收合列印選項 */}
+          <AnimatePresence initial={false}>
+            {showPrintOptions && (
+              <motion.div
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+                className="sm:hidden overflow-hidden border-t border-[#F2F0E9] bg-[#FAF9F6]"
+              >
+                <div className="px-4 py-3 space-y-2">
+                  <div className="text-[11px] font-bold text-morandi-pebble">列印顯示內容</div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(
+                      [
+                        { key: 'showUnitPrice', label: '單價' },
+                        { key: 'showTotalPrice', label: '總金額' },
+                        { key: 'showDeliveryTrip', label: '配送趟次' },
+                        { key: 'showNotes', label: '備註資訊' }
+                      ] as const
+                    ).map((opt) => (
+                      <label
+                        key={opt.key}
+                        className="flex items-center gap-2 h-9 px-3 rounded-xl bg-white border border-[#EAE6DD] text-xs font-bold text-morandi-charcoal cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={printOptions[opt.key]}
+                          onChange={(e) =>
+                            setPrintOptions((prev) => ({ ...prev, [opt.key]: e.target.checked }))
+                          }
+                          className="rounded accent-[#5D7586]"
+                        />
+                        {opt.label}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
 
-        {/* 列印選項設定區 */}
-        <div className="flex items-center gap-4 py-3 px-6 bg-gray-50 border-b border-gray-200 print:hidden text-sm justify-center">
-          <span className="font-bold text-gray-700">列印顯示內容：</span>
-          <label className="flex items-center gap-1.5 cursor-pointer">
-            <input 
-              type="checkbox" 
-              checked={printOptions.showUnitPrice}
-              onChange={(e) => setPrintOptions(prev => ({ ...prev, showUnitPrice: e.target.checked }))}
-              className="rounded text-morandi-blue focus:ring-morandi-blue"
-            />
-            單價
-          </label>
-          <label className="flex items-center gap-1.5 cursor-pointer">
-            <input 
-              type="checkbox" 
-              checked={printOptions.showTotalPrice}
-              onChange={(e) => setPrintOptions(prev => ({ ...prev, showTotalPrice: e.target.checked }))}
-              className="rounded text-morandi-blue focus:ring-morandi-blue"
-            />
-            總金額
-          </label>
-          <label className="flex items-center gap-1.5 cursor-pointer">
-            <input 
-              type="checkbox" 
-              checked={printOptions.showDeliveryTrip}
-              onChange={(e) => setPrintOptions(prev => ({ ...prev, showDeliveryTrip: e.target.checked }))}
-              className="rounded text-morandi-blue focus:ring-morandi-blue"
-            />
-            配送趟次
-          </label>
-          <label className="flex items-center gap-1.5 cursor-pointer">
-            <input 
-              type="checkbox" 
-              checked={printOptions.showNotes}
-              onChange={(e) => setPrintOptions(prev => ({ ...prev, showNotes: e.target.checked }))}
-              className="rounded text-morandi-blue focus:ring-morandi-blue"
-            />
-            備註資訊
-          </label>
+        {/* 桌機版列印選項設定區 */}
+        <div className="hidden sm:flex items-center gap-4 py-2.5 px-6 bg-[#FAF9F6] border-b border-[#EAE6DD] print:hidden text-sm justify-center">
+          <span className="font-bold text-morandi-pebble">列印顯示內容：</span>
+          {(
+            [
+              { key: 'showUnitPrice', label: '單價' },
+              { key: 'showTotalPrice', label: '總金額' },
+              { key: 'showDeliveryTrip', label: '配送趟次' },
+              { key: 'showNotes', label: '備註資訊' }
+            ] as const
+          ).map((opt) => (
+            <label key={opt.key} className="flex items-center gap-1.5 cursor-pointer text-morandi-charcoal font-semibold">
+              <input
+                type="checkbox"
+                checked={printOptions[opt.key]}
+                onChange={(e) =>
+                  setPrintOptions((prev) => ({ ...prev, [opt.key]: e.target.checked }))
+                }
+                className="rounded accent-[#5D7586]"
+              />
+              {opt.label}
+            </label>
+          ))}
         </div>
 
         {/* Warning missing print functionality in iframe */}
@@ -557,7 +654,7 @@ export const CustomerReportModal: React.FC<CustomerReportModalProps> = ({
               initial={{ opacity: 0, y: -20, scale: 0.95 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: -20, scale: 0.95 }}
-              className="sticky top-20 z-50 mx-auto max-w-lg mb-4 print:hidden"
+              className="sticky top-20 z-50 mx-auto max-w-lg mb-4 px-4 print:hidden"
             >
               <div className="bg-slate-800 text-white px-5 py-4 rounded-xl shadow-lg flex items-start gap-4">
                 <div className="bg-slate-700/50 p-2 rounded-full mt-0.5">
@@ -579,21 +676,23 @@ export const CustomerReportModal: React.FC<CustomerReportModalProps> = ({
         </AnimatePresence>
 
         {/* --- Report Content A4 Style --- */}
-        <div className="max-w-4xl mx-auto p-4 sm:p-8 my-4 sm:my-8 bg-white sm:rounded-2xl sm:shadow-xl print:shadow-none print:my-0 print:p-0">
+        <div className="max-w-4xl mx-auto p-4 sm:p-8 sm:my-8 bg-white sm:rounded-2xl sm:shadow-xl print:shadow-none print:my-0 print:p-0">
            
            {/* 1. Report Header */}
-           <div className="border-b-2 border-slate-800 pb-6 mb-8 flex justify-between items-end">
+           <div className="border-b-2 border-morandi-charcoal pb-4 sm:pb-6 mb-5 sm:mb-8 flex flex-col gap-3 sm:flex-row sm:justify-between sm:items-end">
              <div>
-                <div className="flex items-center gap-2 text-morandi-blue mb-2">
-                  <Building2 className="w-6 h-6" />
-                  <span className="font-black text-xl tracking-tight">製麵工廠 (示例)</span>
+                <div className="flex items-center gap-2 text-morandi-blue mb-1 sm:mb-2">
+                  <Building2 className="w-5 h-5 sm:w-6 sm:h-6 shrink-0" />
+                  <span className="font-black text-base sm:text-xl tracking-tight">製麵工廠 (示例)</span>
                 </div>
-                <h1 className="text-3xl font-black text-slate-800 tracking-tight">B2B 客戶對帳單</h1>
+                <h1 className="text-2xl sm:text-3xl font-black text-morandi-charcoal tracking-tight">B2B 客戶對帳單</h1>
              </div>
-             <div className="text-right">
-                <p className="text-sm font-bold text-slate-500 mb-1">對帳期間：{reportType === 'month' ? reportMonth.replace('-', '年') + '月' : `${reportYear}年度`}</p>
-                <p className="text-xl font-extrabold text-slate-800">{customerName}</p>
-                {customer?.address && <p className="text-xs text-slate-400 mt-1">{customer.address}</p>}
+             <div className="sm:text-right border-t sm:border-t-0 border-[#F2F0E9] pt-2.5 sm:pt-0">
+                <p className="text-xs sm:text-sm font-bold text-morandi-pebble mb-0.5 sm:mb-1 tabular-nums">
+                  對帳期間：{reportType === 'month' ? reportMonth.replace('-', '年') + '月' : `${reportYear}年度`}
+                </p>
+                <p className="text-lg sm:text-xl font-extrabold text-morandi-charcoal">{customerName}</p>
+                {customer?.address && <p className="text-xs text-morandi-pebble mt-0.5 sm:mt-1">{customer.address}</p>}
              </div>
            </div>
 
@@ -736,13 +835,34 @@ export const CustomerReportModal: React.FC<CustomerReportModalProps> = ({
                      <ReportAggregatedTable items={aggregatedItems} />
 
                  {/* 2. 每日出貨流水帳 (瀑布流 + 迷你月曆) */}
-                 <div className="mt-8 border-t border-slate-100 pt-8 print:border-none print:mt-8">
-                   <h3 className="text-xl font-black text-slate-800 mb-6 print:hidden">每日出貨流水帳</h3>
+                 <div className="mt-6 sm:mt-8 border-t border-[#EAE6DD] pt-6 sm:pt-8 print:border-none print:mt-8">
+                   <div className="flex items-center justify-between gap-2 mb-3 sm:mb-5 print:hidden">
+                     <h3 className="text-lg sm:text-xl font-black text-morandi-charcoal">每日出貨流水帳</h3>
+                     {reportType === 'month' && (
+                       <button
+                         type="button"
+                         onClick={() => setOnlyOrderDays((prev) => !prev)}
+                         className={`h-8 px-3 rounded-lg text-xs font-bold border transition-colors whitespace-nowrap ${
+                           onlyOrderDays
+                             ? 'bg-morandi-blue border-morandi-blue text-white'
+                             : 'bg-[#FAF9F6] border-[#E4E0D8] text-morandi-pebble hover:text-morandi-charcoal'
+                         }`}
+                       >
+                         {onlyOrderDays ? '顯示全部日期' : '只看有單日'}
+                       </button>
+                     )}
+                   </div>
                    
-                   {/* Mini Calendar Header */}
-                   <div className="sticky top-[60px] z-30 bg-white/95 backdrop-blur-md border-y border-slate-100 py-3 mb-8 overflow-x-auto snap-x print:hidden -mx-4 sm:-mx-8 px-4 sm:px-8 shadow-sm [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
-                     <div className="flex gap-2 min-w-max">
-                       {daysInReport.map((day) => {
+                   {/* Mini Calendar Header - 動態對齊上方 Header 高度並壓在 z-20，避免穿幫重疊 */}
+                   <div
+                     style={{ top: headerHeight }}
+                     className="sticky z-20 bg-white/95 backdrop-blur-md border-y border-[#EAE6DD] py-2 sm:py-2.5 mb-5 sm:mb-8 overflow-x-auto snap-x print:hidden -mx-4 sm:-mx-8 px-4 sm:px-8 shadow-[0_2px_8px_-4px_rgba(62,60,58,0.08)] [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
+                   >
+                     <div className="flex gap-1.5 sm:gap-2 min-w-max">
+                       {(onlyOrderDays && reportType === 'month'
+                         ? daysInReport.filter((d) => !!ordersByDate[d.dateString])
+                         : daysInReport
+                       ).map((day) => {
                          const dateStr = day.dateString;
                          const hasOrder = !!ordersByDate[dateStr];
                          const isActive = activeDate === dateStr;
@@ -751,22 +871,36 @@ export const CustomerReportModal: React.FC<CustomerReportModalProps> = ({
                            <button
                              key={dateStr}
                              id={`cal-btn-${dateStr}`}
+                             type="button"
                              onClick={() => scrollToDate(dateStr)}
-                             className={`relative flex flex-col items-center justify-center w-14 h-16 rounded-xl snap-center transition-all ${
-                               isActive ? 'text-white' : 'text-slate-600 hover:bg-slate-50'
+                             className={`relative flex flex-col items-center justify-center w-11 h-12 sm:w-12 sm:h-14 rounded-xl snap-center transition-all shrink-0 ${
+                               isActive
+                                 ? 'text-white'
+                                 : hasOrder
+                                 ? 'text-morandi-charcoal hover:bg-[#F4F2EC]'
+                                 : 'text-morandi-pebble/60 hover:bg-[#FAF9F6]'
                              }`}
                            >
                              {isActive && (
-                                <motion.div layoutId="activeDate" className="absolute inset-0 bg-slate-800 rounded-xl -z-10" />
+                               <motion.div
+                                 layoutId="activeDate"
+                                 className="absolute inset-0 bg-morandi-blue rounded-xl -z-10"
+                               />
                              )}
-                             
-                             <span className="text-[10px] opacity-80 font-medium">
+
+                             <span className="text-[10px] leading-none opacity-85 font-semibold mb-1">
                                {reportType === 'year' ? `${day.month}/${day.dayNum}` : day.weekDay}
                              </span>
-                             <span className="text-lg font-bold">{reportType === 'year' ? day.weekDay : day.dayNum}</span>
-                             
+                             <span className="text-sm sm:text-base font-extrabold leading-none tabular-nums">
+                               {reportType === 'year' ? day.weekDay : day.dayNum}
+                             </span>
+
                              {hasOrder && (
-                                <div className={`absolute bottom-1.5 w-1.5 h-1.5 rounded-full ${isActive ? 'bg-white' : 'bg-rose-500'}`} />
+                               <span
+                                 className={`absolute bottom-1 w-1.5 h-1.5 rounded-full ${
+                                   isActive ? 'bg-white' : 'bg-morandi-blue'
+                                 }`}
+                               />
                              )}
                            </button>
                          );
@@ -775,7 +909,7 @@ export const CustomerReportModal: React.FC<CustomerReportModalProps> = ({
                    </div>
 
                    {/* Waterfall List */}
-                   <div className="space-y-12 print:space-y-8">
+                   <div className="space-y-8 sm:space-y-12 print:space-y-8">
                      {Object.entries(ordersByDate).sort(([a], [b]) => a.localeCompare(b)).map(([dateStr, orders]) => {
                        const dayOrders = orders as any[];
                        const dayTotal = dayOrders.reduce((sum, order) => {
@@ -792,16 +926,24 @@ export const CustomerReportModal: React.FC<CustomerReportModalProps> = ({
                            key={dateStr}
                            id={`date-${dateStr}`}
                            ref={(el) => { if (el) dateDOMRefs.current.set(dateStr, el); }}
-                           className="scroll-mt-[160px] relative" 
+                           style={{ scrollMarginTop: headerHeight + 76 }}
+                           className="relative"
                          >
                            {/* Date Header */}
-                           <div className="flex items-end justify-between border-b-2 border-slate-800 pb-2 mb-4">
-                             <h4 className="text-2xl font-black text-slate-800">{dateStr.replace(/-/g, '/')}</h4>
-                             <span className="text-sm font-bold text-slate-500">單日總計：<span className="text-lg text-slate-800 ml-1">${dayTotal.toLocaleString()}</span></span>
+                           <div className="flex items-center justify-between gap-2 bg-[#FAF9F6] sm:bg-transparent px-3 py-2 sm:px-0 sm:py-0 rounded-xl sm:rounded-none border border-[#EAE6DD] sm:border-0 sm:border-b-2 sm:border-morandi-charcoal sm:pb-2 mb-3 sm:mb-4">
+                             <h4 className="text-base sm:text-2xl font-black text-morandi-charcoal tabular-nums">
+                               {dateStr.replace(/-/g, '/')}
+                             </h4>
+                             <span className="text-xs sm:text-sm font-bold text-morandi-pebble whitespace-nowrap tabular-nums">
+                               單日總計：
+                               <span className="text-sm sm:text-lg font-black text-morandi-charcoal ml-0.5">
+                                 ${dayTotal.toLocaleString()}
+                               </span>
+                             </span>
                            </div>
                            
                            {/* Orders in this day */}
-                           <div className="space-y-4">
+                           <div className="space-y-3 sm:space-y-4">
                              {dayOrders.map((order: any) => {
                                const orderTotal = order.items.reduce((sum, item) => {
                                  const p = products.find(prod => prod.id === item.productId || prod.name === item.productId);
@@ -810,37 +952,48 @@ export const CustomerReportModal: React.FC<CustomerReportModalProps> = ({
                                  return sum + (item.unit === '元' ? item.quantity : Math.round(item.quantity * unitPrice));
                                }, 0);
 
+                               const rawTrip = order.trip || customer?.defaultTrip || '未分配';
+                               const compactTrip = customerName
+                                 ? rawTrip.replace(new RegExp(`\\s*[\\(（]${customerName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\)）]`, 'g'), '').trim() || rawTrip
+                                 : rawTrip;
+                               const timeText = formatTimeDisplay(order.deliveryTime);
+
                                return (
-                                 <div key={order.id} className="bg-slate-50 rounded-2xl p-4 sm:p-5 print:bg-transparent print:p-0 print:border-none print:rounded-none">
-                                   <div className="flex justify-between items-start mb-3">
-                                      <div className="flex items-center gap-2">
-                                        <span className="inline-block px-2.5 py-1 bg-white border border-slate-200 text-slate-600 rounded-md text-[11px] font-black print:border-none print:px-0">
-                                          {order.trip || customer?.defaultTrip || '未分配'}
+                                 <div key={order.id} className="bg-[#FAF9F6] border border-[#EFECE4] rounded-2xl p-3.5 sm:p-5 print:bg-transparent print:p-0 print:border-none print:rounded-none">
+                                   <div className="flex justify-between items-center gap-2 mb-2.5 sm:mb-3 pb-2 border-b border-[#EFECE4] sm:border-0 sm:pb-0">
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <span className="inline-block px-2 py-0.5 sm:px-2.5 sm:py-1 bg-white border border-[#E4E0D8] text-morandi-charcoal rounded-md text-[11px] font-bold truncate print:border-none print:px-0">
+                                          <span className="sm:hidden print:hidden">{compactTrip}</span>
+                                          <span className="hidden sm:inline print:inline">{rawTrip}</span>
                                         </span>
-                                        <span className="text-xs text-slate-400 font-medium print:hidden">
-                                          {formatTimeDisplay(order.deliveryTime)}
-                                        </span>
+                                        {timeText && (
+                                          <span className="text-xs text-morandi-pebble font-semibold tabular-nums shrink-0 print:hidden">
+                                            {timeText}
+                                          </span>
+                                        )}
                                       </div>
-                                      <div className="font-black text-slate-800 print:hidden">
+                                      <div className="text-sm sm:text-base font-black text-morandi-charcoal tabular-nums shrink-0 print:hidden">
                                         ${orderTotal.toLocaleString()}
                                       </div>
                                    </div>
                                    
-                                   <div className="space-y-2">
+                                   <div className="space-y-1.5 sm:space-y-2">
                                      {order.items.map((item, idx) => {
                                        const p = products.find(prod => prod.id === item.productId || prod.name === item.productId);
                                        const priceItem = customer?.priceList?.find(pl => pl.productId === (p?.id || item.productId));
                                        const unitPrice = priceItem ? priceItem.price : (p?.price || 0);
                                        const itemTotal = Math.round(item.quantity * unitPrice);
                                        return (
-                                         <div key={idx} className="flex justify-between items-center text-sm">
-                                           <span className="font-bold text-slate-700">{item.productName || p?.name || '未知品項'}</span>
-                                           <div className="flex gap-6 items-center">
-                                             <span className="text-morandi-blue font-bold print:text-slate-800 text-right w-20">
+                                         <div key={idx} className="flex justify-between items-center gap-2 text-xs sm:text-sm">
+                                           <span className="font-bold text-morandi-charcoal truncate min-w-0 flex-1">
+                                             {item.productName || p?.name || '未知品項'}
+                                           </span>
+                                           <div className="flex gap-3 sm:gap-6 items-center shrink-0 tabular-nums">
+                                             <span className="text-morandi-blue font-bold print:text-slate-800 text-right min-w-[3.75rem] sm:w-20">
                                                {item.quantity} {item.unit || p?.unit || '斤'}
                                              </span>
                                              {item.unit !== '元' && (
-                                               <span className="text-gray-400 font-medium text-right w-16">
+                                               <span className="text-morandi-pebble font-semibold text-right min-w-[3.75rem] sm:w-16">
                                                  ${itemTotal.toLocaleString()}
                                                </span>
                                              )}
@@ -851,7 +1004,7 @@ export const CustomerReportModal: React.FC<CustomerReportModalProps> = ({
                                    </div>
                                    
                                    {order.note && (
-                                     <div className="mt-3 text-xs text-gray-500 bg-white p-2.5 rounded-lg border border-gray-100 italic print:bg-transparent print:border-none print:p-0 print:mt-1">
+                                     <div className="mt-2.5 sm:mt-3 text-xs text-morandi-pebble bg-white px-2.5 py-2 rounded-lg border border-[#EAE6DD] italic print:bg-transparent print:border-none print:p-0 print:mt-1">
                                        備註：{order.note}
                                      </div>
                                    )}

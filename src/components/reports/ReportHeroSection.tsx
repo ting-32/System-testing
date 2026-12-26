@@ -16,47 +16,55 @@ export const ReportHeroSection: React.FC<ReportHeroSectionProps> = ({
   isSettled
 }) => {
   return (
-    <div className="flex flex-col items-center justify-center p-8 bg-gradient-to-b from-blue-50/50 to-white rounded-3xl border border-slate-100 mb-6 relative overflow-hidden">
-      
+    <div className="flex flex-col items-center justify-center p-5 sm:p-8 bg-gradient-to-b from-[#EEF2F5]/70 to-white rounded-2xl sm:rounded-3xl border border-[#E8E4DC] mb-5 sm:mb-6 relative overflow-hidden">
       {/* 1. 狀態標籤區 (Status Badges) */}
-      <div className="flex items-center gap-2 mb-4">
+      <div className="flex flex-wrap items-center justify-center gap-2 mb-3 sm:mb-4">
         {isSettled ? (
-           <span className="px-3 py-1 text-xs font-black text-emerald-600 bg-emerald-100 rounded-full tracking-wide">
-             已結清
-           </span>
+          <span className="px-3 py-1 text-xs font-extrabold text-morandi-green-text bg-morandi-green-bg rounded-full tracking-wide">
+            已結清
+          </span>
         ) : (
-           <span className="px-3 py-1 text-xs font-black text-rose-600 bg-rose-100 rounded-full tracking-wide shadow-sm">
-             未結清
-           </span>
+          <span className="px-3 py-1 text-xs font-extrabold text-[#9A5B52] bg-[#F7E8E6] rounded-full tracking-wide">
+            未結清
+          </span>
         )}
-        <span className="px-3 py-1 text-xs font-bold text-slate-500 bg-slate-100 rounded-full">
+        <span className="px-3 py-1 text-xs font-bold text-morandi-pebble bg-[#F4F2EC] rounded-full tabular-nums">
           請款期間：{billingMonth}
         </span>
       </div>
-      
+
       {/* 2. 絕對視覺焦點 (Hero Number) */}
-      <p className="text-sm font-bold text-slate-400 mb-1">總花費</p>
-      <div className="text-6xl font-black text-slate-800 tracking-tighter">
-        <span className="text-3xl text-slate-400 mr-1">$</span>
+      <p className="text-xs sm:text-sm font-bold text-morandi-pebble mb-1">總花費</p>
+      <div className="text-4xl sm:text-6xl font-black text-morandi-charcoal tracking-tight tabular-nums leading-none">
+        <span className="text-xl sm:text-3xl text-morandi-pebble mr-1">$</span>
         {totalAmount.toLocaleString()}
       </div>
-      
-      {/* 3. 次要資訊 (Secondary Meta Data) - 收斂處理 */}
-      <div className="flex items-center gap-8 mt-8 pt-6 border-t border-slate-100/80 w-full justify-center">
-        <div className="text-center">
-          <p className="text-xs text-slate-400 font-bold uppercase tracking-wider mb-1">總出貨量</p>
-          <p className="text-xl font-extrabold text-slate-600">{totalQuantity.toLocaleString()} <span className="text-sm font-medium text-slate-400">斤</span></p>
+
+      {/* 3. 次要資訊 (Secondary Meta Data) */}
+      <div className="flex items-center gap-6 sm:gap-8 mt-5 sm:mt-8 pt-4 sm:pt-6 border-t border-[#ECE8E0] w-full justify-center">
+        <div className="text-center min-w-0">
+          <p className="text-[11px] sm:text-xs text-morandi-pebble font-bold tracking-wider mb-0.5 sm:mb-1">
+            總出貨量
+          </p>
+          <p className="text-lg sm:text-xl font-extrabold text-morandi-charcoal tabular-nums">
+            {totalQuantity.toLocaleString()}{' '}
+            <span className="text-xs sm:text-sm font-medium text-morandi-pebble">斤</span>
+          </p>
         </div>
-        
+
         {/* 分隔線 */}
-        <div className="w-px h-8 bg-slate-200"></div>
-        
-        <div className="text-center">
-          <p className="text-xs text-slate-400 font-bold uppercase tracking-wider mb-1">出貨總計</p>
-          <p className="text-xl font-extrabold text-slate-600">{totalTrips} <span className="text-sm font-medium text-slate-400">次</span></p>
+        <div className="w-px h-8 bg-[#E4E0D8]" />
+
+        <div className="text-center min-w-0">
+          <p className="text-[11px] sm:text-xs text-morandi-pebble font-bold tracking-wider mb-0.5 sm:mb-1">
+            出貨總計
+          </p>
+          <p className="text-lg sm:text-xl font-extrabold text-morandi-charcoal tabular-nums">
+            {totalTrips}{' '}
+            <span className="text-xs sm:text-sm font-medium text-morandi-pebble">次</span>
+          </p>
         </div>
       </div>
-
     </div>
   );
 };
