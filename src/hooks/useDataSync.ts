@@ -158,7 +158,9 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
            // 建立客戶時間對照 Map
            const custTimeMap = new Map((cachedCust || []).map(c => [c.name, c.deliveryTime]));
            // 偵測並清理「幽靈狀態」，將上次意外中斷而遺留的 pending 轉為 error
-           const cleanedOrders = cachedOrd.map(o => {
+           const cleanedOrders = cachedOrd.map(cachedOrder => {
+             // 舊版會把未知的版本號誤存為 1，清除後才不會被後端誤判為版本衝突
+             const o = cachedOrder.version === 1 ? { ...cachedOrder, version: undefined } : cachedOrder;
              let deliveryTime = o.deliveryTime;
              let isTimeAutoFilled = o.isTimeAutoFilled;
              if (!deliveryTime && custTimeMap.has(o.customerName) && custTimeMap.get(o.customerName)) {

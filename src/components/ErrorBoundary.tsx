@@ -3,24 +3,55 @@ import React from 'react';
 interface ErrorBoundaryState {
   hasError: boolean;
   errorMessage: string;
+  isUpdating: boolean;
 }
+
+const AUTO_RELOAD_KEY = 'nm_chunk_auto_reload_at';
+const AUTO_RELOAD_COOLDOWN_MS = 5 * 60 * 1000;
+const AUTO_RELOAD_DELAY_MS = 1500; // 預留時間讓訂單快取（延遲 800ms 寫入）先存好
+
+// 發布新版後，舊畫面要下載的分頁檔案已不存在（Chrome / Firefox / Safari / CSS 的錯誤訊息各不相同）
+const isMissingChunkError = (message: string): boolean =>
+  /dynamically imported module|Importing a module script failed|Unable to preload CSS/i.test(message);
+
+// 5 分鐘內只自動重新載入一次，避免無限重載；離線或無法記錄時不自動重載
+const canAutoReload = (): boolean => {
+  try {
+    if (navigator.onLine === false) return false;
+    const last = Number(sessionStorage.getItem(AUTO_RELOAD_KEY) || 0);
+    return Date.now() - last > AUTO_RELOAD_COOLDOWN_MS;
+  } catch {
+    return false;
+  }
+};
 
 export class ErrorBoundary extends React.Component<
   { children: React.ReactNode },
   ErrorBoundaryState
 > {
   declare props: { children: React.ReactNode };
-  state: ErrorBoundaryState = { hasError: false, errorMessage: '' };
+  declare setState: (state: Partial<ErrorBoundaryState>) => void;
+  state: ErrorBoundaryState = { hasError: false, errorMessage: '', isUpdating: false };
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    const errorMessage = error?.message || String(error) || '未知的畫面渲染錯誤';
     return {
       hasError: true,
-      errorMessage: error?.message || String(error) || '未知的畫面渲染錯誤'
+      errorMessage,
+      isUpdating: isMissingChunkError(errorMessage) && canAutoReload()
     };
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
     console.error('[ErrorBoundary] Caught render error:', error, info?.componentStack);
+    if (!this.state.isUpdating) return;
+    try {
+      sessionStorage.setItem(AUTO_RELOAD_KEY, String(Date.now()));
+    } catch {
+      this.setState({ isUpdating: false });
+      return;
+    }
+    window.setTimeout(this.handleReload, AUTO_RELOAD_DELAY_MS);
   }
 
   private handleReload = () => {
@@ -42,6 +73,13 @@ export class ErrorBoundary extends React.Component<
   };
 
   render() {
+    if (this.state.isUpdating) {
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-[#F2F0E9] p-6 text-[#3E3C3A]">
+          <p role="status" className="text-base font-bold">系統已更新，正在重新載入…</p>
+        </div>
+      );
+    }
     if (this.state.hasError) {
       return (
         <div className="min-h-screen flex items-center justify-center bg-[#F2F0E9] p-6 text-[#3E3C3A]">

@@ -384,7 +384,8 @@ export class DataMapper {
           assignedTo: pickString(raw, ['assigned_to', 'assignedTo', '指派人員ID']),
           assignedName: pickString(raw, ['assigned_name', 'assignedName', '指派人員姓名']),
           lastUpdated: safeNumber(pickValue(raw, ['lastUpdated', 'LastUpdated']), 0, `Order ${oid} lastUpdated`),
-          version: safeNumber(pickValue(raw, ['version', 'Version']), 1, `Order ${oid} version`),
+          // 雲端未提供版本號時必須留空：若自行填 1，後端會誤判為版本衝突
+          version: pickOptionalNumber(raw, ['version', 'Version']),
           syncStatus: 'synced',
         };
       }
