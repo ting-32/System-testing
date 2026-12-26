@@ -58,20 +58,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const [token, setToken] = useState<string | null>(() => getAuthToken());
 
-  // 2. 登出清理作業（徹底清除新舊相容 key 並廣播事件）
-  const logout = useCallback(() => {
+  // 2. 清理本地登入狀態（不重複派發事件，避免監聽器互相觸發造成無窮迴圈）
+  const clearSession = useCallback(() => {
     setUser(null);
     setToken(null);
     clearAuthCredentials();
-    
-    // 派發全域登出事件，通知各模組清理暫存或跳轉
-    window.dispatchEvent(new Event('app-unauthorized'));
   }, []);
+
+  // 主動登出（清理並廣播全域事件）
+  const logout = useCallback(() => {
+    clearSession();
+    window.dispatchEvent(new Event('app-unauthorized'));
+  }, [clearSession]);
 
   // 3. 監聽全域登入與 Token 失效事件，保持 AuthContext 與 useDataSync / LIFF 同步
   useEffect(() => {
     const handleUnauthorized = () => {
-      logout();
+      clearSession();
     };
     const handleAuthChanged = () => {
       try {
@@ -90,7 +93,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       window.removeEventListener('app-unauthorized', handleUnauthorized);
       window.removeEventListener('app-auth-changed', handleAuthChanged);
     };
-  }, [logout]);
+  }, [clearSession]);
 
   // 4. 統一 API 呼叫器：以 POST + text/plain 避免 CORS Preflight (OPTIONS) 阻斷，並自動注入 Token
   const apiFetch = useCallback(

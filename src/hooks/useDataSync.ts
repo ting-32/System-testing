@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef, MutableRefObject } from 'reac
 import localforage from 'localforage';
 import { Customer, Product, Order, OrderStatus, ToastType } from '../types';
 import { APP_VERSION } from '../constants';
-import { getResolvedGasUrl, setResolvedGasUrl, setAuthToken } from '../utils/authStorage';
+import { getResolvedGasUrl, setResolvedGasUrl, setAuthToken, getAuthToken } from '../utils/authStorage';
 import { formatDateStr, normalizeDate, safeNumber } from '../utils';
 import { container } from '../core/di/AppContainer';
 import { DataMapper } from '../core/mappers/DataMapper';
@@ -117,7 +117,13 @@ export function mergeWithPendingMutations<T extends { id: string; lastUpdated?: 
 export const useDataSync = (addToast: (msg: string, type: ToastType) => void, isEditingRef?: MutableRefObject<boolean>, onReconciled?: (orderId: string) => void, getAddSyncTask?: () => any) => {
   const [isAuthenticated, setIsAuthenticated] = useState(() => {
     if (typeof window !== 'undefined') {
-      return localStorage.getItem('nm_auth_status') === 'true';
+      const hasFlag = localStorage.getItem('nm_auth_status') === 'true';
+      if (!hasFlag) return false;
+      const endpoint = getResolvedGasUrl();
+      if (endpoint && endpoint !== 'https://mock-api.local' && !getAuthToken()) {
+        return false;
+      }
+      return true;
     }
     return false;
   });
@@ -289,7 +295,14 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
     if (!apiEndpoint) { 
       setIsInitialLoading(false); 
       return; 
-    } 
+    }
+
+    if (apiEndpoint !== 'https://mock-api.local' && !getAuthToken()) {
+      pendingSyncModeRef.current = null;
+      setIsAuthenticated(false);
+      setIsInitialLoading(false);
+      return;
+    }
     
     isSyncingRef.current = true;
     if (!isSilent && !isInitialLoadedRef.current) setIsInitialLoading(true);
@@ -306,7 +319,11 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
           };
           // 這裡主要目的是為了紀錄登入或手動重整，不阻擋真正的資料拉取
           await container.syncRepo.checkUpdates(auditPayload, globalSyncController.signal);
-        } catch (err) {
+        } catch (err: any) {
+          if (String(err?.message || err).includes('UNAUTHORIZED_OR_EXPIRED')) {
+            pendingSyncModeRef.current = null;
+            return;
+          }
           console.warn("Audit log ping failed", err);
         }
       }
@@ -551,6 +568,11 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
     } catch (e: any) { 
       if (e.message === 'ABORTED_BY_USER' || e.message === 'ABORTED') {
         console.log("Stale sync request was aborted successfully.");
+        return;
+      }
+      if (String(e?.message || e).includes('UNAUTHORIZED_OR_EXPIRED')) {
+        // 已由 GasApiClient 清除憑證並派發 app-unauthorized 切換至登入頁，避免重複報錯與錯誤提示
+        pendingSyncModeRef.current = null;
         return;
       }
       console.error("無法連線至雲端:", e); 
