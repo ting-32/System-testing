@@ -18,6 +18,8 @@ const CustomerReportModal = React.lazy(() =>
 import { VoiceInputModal } from '../components/VoiceInputModal';
 import { CustomerPicker } from '../components/CustomerPicker';
 import { ProductPicker } from '../components/ProductPicker';
+import { MorandiSelect } from '../components/ui/MorandiSelect';
+import { MorandiTimePicker } from '../components/ui/MorandiTimePicker';
 import { getSmartDefaultDate } from '../utils';
 
 import { useOrderCalculations } from '../hooks/useOrderCalculations';
@@ -585,7 +587,16 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
             <div className="space-y-2">
               <label className="text-[10px] font-bold text-morandi-pebble uppercase tracking-widest px-2">配送設定</label>
               <div className="flex gap-2">
-                <div className="flex-1"><input type="time" className="w-full p-5 bg-white rounded-[24px] shadow-sm border border-slate-200 text-morandi-charcoal font-bold outline-none focus:ring-2 focus:ring-morandi-blue transition-all" value={orderForm.deliveryTime} onChange={(e) => handleOrderFormChange('deliveryTime', e.target.value)} /></div>
+                <div className="flex-1">
+                  <MorandiTimePicker
+                    value={orderForm.deliveryTime}
+                    onChange={(val) => handleOrderFormChange('deliveryTime', val)}
+                    placeholder="配送時間"
+                    sheetTitle="選擇配送時間"
+                    allowClear
+                    triggerClassName="w-full h-full min-h-[62px] px-4 py-4 bg-white rounded-[24px] shadow-sm border border-slate-200 text-morandi-charcoal font-bold outline-none hover:border-[#CFCAC0] focus:border-morandi-blue focus:ring-2 focus:ring-morandi-blue/20 transition-all"
+                  />
+                </div>
                 <div className="flex-1"><button type="button" onClick={() => setDrawerConfig({ isOpen: true, type: 'deliveryMethod', target: 'order', currentValue: orderForm.deliveryMethod, options: DELIVERY_METHODS, onSelect: (val: string) => handleOrderFormChange('deliveryMethod', val) })} className="w-full h-full p-5 bg-white rounded-[24px] shadow-sm border border-slate-200 text-morandi-charcoal font-bold outline-none focus:ring-2 focus:ring-morandi-blue transition-all flex justify-between items-center"><span className={orderForm.deliveryMethod ? 'text-morandi-charcoal' : 'text-gray-400'}>{orderForm.deliveryMethod || '配送方式...'}</span><ChevronDown className="w-4 h-4 text-gray-400" /></button></div>
                 <div className="flex-1"><button type="button" onClick={() => setDrawerConfig({ isOpen: true, type: 'trip', target: 'order', currentValue: orderForm.trip, options: trips, onSelect: (val: string) => handleOrderFormChange('trip', val) })} className="w-full h-full p-5 bg-white rounded-[24px] shadow-sm border border-slate-200 text-morandi-charcoal font-bold outline-none focus:ring-2 focus:ring-morandi-blue transition-all flex justify-between items-center"><span className={orderForm.trip ? 'text-morandi-charcoal' : 'text-gray-400'}>{orderForm.trip || '選擇趟數...'}</span><ChevronDown className="w-4 h-4 text-gray-400" /></button></div>
               </div>
@@ -604,7 +615,16 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                   <div onClick={() => { const currentCustomer = customers.find(c => c.id === orderForm.customerId); setPickerConfig({ isOpen: true, currentProductId: item.productId, customPrices: currentCustomer?.priceList, onSelect: (pid) => { const n = [...orderForm.items]; const p = products.find(x => x.id === pid); n[idx] = { ...item, productId: pid, productName: p?.name, unit: p?.unit || '斤' }; handleOrderFormChange('items', n); } }); }} className="w-full sm:flex-1 bg-morandi-oatmeal/50 p-4 rounded-xl text-sm font-bold border border-slate-100 flex items-center justify-between cursor-pointer hover:border-morandi-blue transition-all mb-2 sm:mb-0"><span className={item.productId ? 'text-morandi-charcoal' : 'text-gray-400'}>{products.find(p => p.id === item.productId)?.name || '選擇品項...'}</span><ChevronDown className="w-4 h-4 text-gray-400" /></div>
                   <div className="flex items-center gap-2 w-full sm:w-auto justify-between">
                     <input type="number" min="0" onKeyDown={(e) => ["e", "E", "+", "-"].includes(e.key) && e.preventDefault()} className="w-20 bg-morandi-oatmeal/50 p-4 rounded-xl text-center font-bold border border-slate-100 text-morandi-charcoal outline-none focus:ring-2 focus:ring-morandi-blue transition-all" value={item.quantity === 0 ? '' : item.quantity} onChange={(e) => { const n = [...orderForm.items]; const val = parseFloat(e.target.value); n[idx].quantity = isNaN(val) ? 0 : Math.max(0, val); handleOrderFormChange('items', n); }} />
-                    <select value={item.unit || '斤'} onChange={(e) => { const n = [...orderForm.items]; n[idx].unit = e.target.value; handleOrderFormChange('items', n); }} className="w-20 bg-morandi-oatmeal/50 p-4 rounded-xl font-bold text-morandi-charcoal border border-slate-100 outline-none focus:ring-2 focus:ring-morandi-blue transition-all">{UNITS.map(u => <option key={u} value={u}>{u}</option>)}</select>
+                    <MorandiSelect
+                      value={item.unit || '斤'}
+                      onChange={(val) => { const n = [...orderForm.items]; n[idx].unit = val; handleOrderFormChange('items', n); }}
+                      options={UNITS.map(u => ({ value: u, label: u }))}
+                      sheetTitle="選擇單位"
+                      searchable={false}
+                      menuMinWidth={110}
+                      className="w-24 shrink-0"
+                      triggerClassName="w-full h-[58px] px-3 bg-morandi-oatmeal/50 rounded-xl font-bold text-sm text-morandi-charcoal border border-slate-100 outline-none hover:border-[#CFCAC0] focus:border-morandi-blue focus:ring-2 focus:ring-morandi-blue/20 transition-all"
+                    />
                     <motion.button whileTap={buttonTap} onClick={() => { const n = orderForm.items.filter((_, i) => i !== idx); handleOrderFormChange('items', n.length ? n : [{productId:'', quantity:10, unit:'斤'}]); }} className="p-2 text-morandi-pink hover:text-rose-300 transition-colors"><Trash2 className="w-4 h-4" /></motion.button>
                   </div>
                 </motion.div>
@@ -649,7 +669,17 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                         </div>
                       </div>
                       <div className="w-20"><input type="number" min="0" className="w-full bg-morandi-oatmeal/50 p-3 rounded-xl text-center font-black text-lg text-morandi-charcoal border border-slate-200 outline-none focus:ring-2 focus:ring-morandi-blue transition-all" value={item.quantity === 0 ? '' : item.quantity} onChange={(e) => { const newItems = [...quickAddData.items]; const val = parseFloat(e.target.value); newItems[index].quantity = isNaN(val) ? 0 : Math.max(0, val); setQuickAddData({...quickAddData, items: newItems}); }} /></div>
-                      <div className="w-20"><select value={item.unit || '斤'} onChange={(e) => { const newItems = [...quickAddData.items]; newItems[index].unit = e.target.value; setQuickAddData({...quickAddData, items: newItems}); }} className="w-full bg-morandi-oatmeal/50 p-3 rounded-xl font-bold text-morandi-charcoal border border-slate-100 outline-none focus:ring-2 focus:ring-morandi-blue transition-all">{UNITS.map(u => <option key={u} value={u}>{u}</option>)}</select></div>
+                      <div className="w-24 shrink-0">
+                        <MorandiSelect
+                          value={item.unit || '斤'}
+                          onChange={(val) => { const newItems = [...quickAddData.items]; newItems[index].unit = val; setQuickAddData({...quickAddData, items: newItems}); }}
+                          options={UNITS.map(u => ({ value: u, label: u }))}
+                          sheetTitle="選擇單位"
+                          searchable={false}
+                          menuMinWidth={110}
+                          triggerClassName="w-full h-[54px] px-3 bg-morandi-oatmeal/50 rounded-xl font-bold text-sm text-morandi-charcoal border border-slate-100 outline-none hover:border-[#CFCAC0] focus:border-morandi-blue focus:ring-2 focus:ring-morandi-blue/20 transition-all"
+                        />
+                      </div>
                       <button onClick={() => { const newItems = quickAddData.items.filter((_, i) => i !== index); setQuickAddData({...quickAddData, items: newItems}); }} className="p-3 bg-rose-50 text-rose-400 hover:text-rose-600 rounded-xl transition-colors"><Trash2 className="w-4 h-4" /></button>
                     </motion.div>
                   ))}

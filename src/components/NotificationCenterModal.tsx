@@ -33,6 +33,8 @@ import { NotificationLogViewer } from './NotificationLogViewer';
 import { DiagnosticFunnelModal } from './DiagnosticFunnelModal';
 import { BriefingTemplateEditor } from './Notification/BriefingTemplateEditor';
 import { BriefingTab, StaffOption } from './Notification/BriefingTab';
+import { MorandiSelect } from './ui/MorandiSelect';
+import { MorandiTimePicker } from './ui/MorandiTimePicker';
 import { NotificationSettingsTab } from './Notification/NotificationSettingsTab';
 import {
   RuleBuilder,
@@ -1660,22 +1662,24 @@ export const NotificationCenterModal: React.FC<Props> = ({
                               </div>
 
                               <div className="grid grid-cols-2 gap-2.5 mt-3.5">
-                                <input
-                                  type="time"
-                                  aria-label={`${meta.title}提醒時間`}
+                                <MorandiTimePicker
+                                  ariaLabel={`${meta.title}提醒時間`}
+                                  sheetTitle={`${meta.title}提醒時間`}
                                   value={currentTime}
-                                  onChange={e => {
-                                    const nextTime = normalizeTime(e.target.value);
+                                  onChange={(val) => {
+                                    const nextTime = normalizeTime(val);
                                     if (!nextTime) return;
                                     upsertPresetRule(kind, { timeToNotify: nextTime });
                                   }}
-                                  className="w-full min-h-[44px] px-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-slate-900 tabular-nums outline-none focus:border-slate-400"
+                                  triggerClassName="w-full min-h-[44px] px-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-slate-900 tabular-nums hover:border-[#CFCAC0] focus:border-morandi-blue focus:ring-2 focus:ring-morandi-blue/15 outline-none transition-all"
                                 />
-                                <select
-                                  aria-label={`${meta.title}推播對象`}
+                                <MorandiSelect
+                                  ariaLabel={`${meta.title}推播對象`}
+                                  sheetTitle={`${meta.title}推播對象`}
+                                  searchable={false}
                                   value={currentRecipient}
-                                  onChange={e => {
-                                    const nextMode = e.target.value as ReminderRecipientMode;
+                                  onChange={(val) => {
+                                    const nextMode = val as ReminderRecipientMode;
                                     const { rule: nextRule } = upsertPresetRule(kind, {
                                       recipientMode: nextMode
                                     });
@@ -1683,13 +1687,15 @@ export const NotificationCenterModal: React.FC<Props> = ({
                                       setEditingRule(nextRule);
                                     }
                                   }}
-                                  className="w-full min-h-[44px] px-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium text-slate-800 outline-none focus:border-slate-400"
-                                >
-                                  <option value="DEFAULT_ADMIN">預設管理員</option>
-                                  <option value="SPECIFIC_STAFF">
-                                    {staffCount > 0 ? `指定同仁 (${staffCount})` : '指定同仁…'}
-                                  </option>
-                                </select>
+                                  options={[
+                                    { value: 'DEFAULT_ADMIN', label: '預設管理員' },
+                                    {
+                                      value: 'SPECIFIC_STAFF',
+                                      label: staffCount > 0 ? `指定同仁 (${staffCount})` : '指定同仁…'
+                                    }
+                                  ]}
+                                  triggerClassName="w-full min-h-[44px] px-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium text-slate-800 hover:border-[#CFCAC0] focus:border-morandi-blue focus:ring-2 focus:ring-morandi-blue/15 outline-none transition-all"
+                                />
                               </div>
 
                               <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">

@@ -4,6 +4,7 @@ import { NotificationLog } from '../types';
 import { container } from '../core/di/AppContainer';
 import { useLogStore } from '../store/useLogStore';
 import { motion, AnimatePresence } from 'framer-motion';
+import { MorandiSelect } from './ui/MorandiSelect';
 
 const statusTextMap: Record<string, string> = {
   'SUCCESS': '成功',
@@ -216,16 +217,16 @@ export function NotificationLogViewer({ apiEndpoint }: Props) {
 
           <div className="flex-1">
             <label className="block text-xs font-semibold text-slate-500 mb-1.5 ml-1">規則篩選</label>
-            <select 
+            <MorandiSelect
               value={filterRule}
-              onChange={(e) => setFilterRule(e.target.value)}
-              className="w-full bg-slate-50 border-0 rounded-xl px-3 py-2 text-sm font-semibold text-slate-700 focus:ring-2 focus:ring-indigo-100 appearance-none outline-none"
-            >
-              <option value="ALL">所有規則</option>
-              {uniqueRules.map(rule => (
-                <option key={rule} value={rule}>{rule}</option>
-              ))}
-            </select>
+              onChange={setFilterRule}
+              sheetTitle="篩選通知規則"
+              options={[
+                { value: 'ALL', label: '所有規則' },
+                ...uniqueRules.map(rule => ({ value: rule, label: rule }))
+              ]}
+              triggerClassName="w-full h-10 bg-slate-50 border border-slate-200/70 rounded-xl px-3 text-sm font-semibold text-slate-700 hover:border-[#CFCAC0] focus:border-morandi-blue focus:ring-2 focus:ring-morandi-blue/20 outline-none transition-all"
+            />
           </div>
         </div>
       </div>

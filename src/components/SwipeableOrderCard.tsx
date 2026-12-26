@@ -6,6 +6,7 @@ import { ORDERING_HABITS, isWalkInCustomer } from '../constants';
 import { getStatusStyles, formatTimeDisplay } from '../utils';
 import { buttonTap, triggerHaptic } from './animations';
 import { SyncableStatusWrapper } from './SyncableStatusWrapper';
+import { MorandiSelect } from './ui/MorandiSelect';
 
 
 interface SwipeableOrderCardProps {
@@ -221,14 +222,25 @@ export const SwipeableOrderCard: React.FC<SwipeableOrderCardProps> = ({
             </div> 
 
             {/* 3. 狀態選單 (確保不被壓縮) */}
-            <div className="relative group shrink-0" onClick={(e) => isSelectionMode && e.stopPropagation()}> 
-              <select disabled={isSelectionMode} value={order.status || OrderStatus.PENDING} onChange={(e) => handleStatusSelectChange(e.target.value as OrderStatus)} className={`appearance-none pl-3 pr-8 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer outline-none transition-all duration-300 border border-transparent hover:brightness-95 ${isSelectionMode ? 'opacity-50 pointer-events-none' : ''}`} style={{ backgroundColor: statusConfig.tagBg, color: statusConfig.tagText }}> 
-                <option value={OrderStatus.PENDING}>待處理</option>
-                <option value={OrderStatus.SHIPPED}>已配送</option>
-                <option value={OrderStatus.PAID_UNSHIPPED}>已收未配</option>
-                <option value={OrderStatus.PAID}>已收款</option> 
-              </select> 
-              <ChevronDown className="w-3.5 h-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none transition-transform duration-300 group-hover:rotate-180" style={{ color: statusConfig.iconColor }} /> 
+            <div className="relative shrink-0" onClick={(e) => isSelectionMode && e.stopPropagation()}>
+              <MorandiSelect
+                value={order.status || OrderStatus.PENDING}
+                onChange={(val) => handleStatusSelectChange(val as OrderStatus)}
+                disabled={isSelectionMode}
+                searchable={false}
+                align="right"
+                menuMinWidth={148}
+                sheetTitle="更改訂單狀態"
+                ariaLabel="訂單狀態"
+                options={[
+                  { value: OrderStatus.PENDING, label: '待處理', dotClassName: 'bg-[#C7A680]' },
+                  { value: OrderStatus.SHIPPED, label: '已配送', dotClassName: 'bg-[#5D7586]' },
+                  { value: OrderStatus.PAID_UNSHIPPED, label: '已收未配', dotClassName: 'bg-[#9C7C58]' },
+                  { value: OrderStatus.PAID, label: '已收款', dotClassName: 'bg-[#4A6356]' }
+                ]}
+                triggerStyle={{ backgroundColor: statusConfig.tagBg, color: statusConfig.tagText }}
+                triggerClassName={`pl-3 pr-2.5 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer outline-none transition-all duration-300 border border-transparent hover:brightness-95 ${isSelectionMode ? 'opacity-50 pointer-events-none' : ''}`}
+              />
             </div> 
           </div> 
 

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { ROLE_LABELS } from '../utils/roles';
 import { useStaffUsers } from '../hooks/useStaffUsers';
 import { motion, AnimatePresence } from 'framer-motion';
+import { MorandiSelect } from './ui/MorandiSelect';
 import {
   Users,
   ShieldCheck,
@@ -792,24 +793,29 @@ export const PermissionSettingsModal: React.FC<PermissionSettingsModalProps> = (
                             <td className="p-3.5 font-mono text-slate-600">{u.userId}</td>
 
                             <td className="p-3.5">
-                              <select
+                              <MorandiSelect
                                 value={u.role}
                                 disabled={isLegacy}
-                                onChange={(e) => handleRoleChange(u, e.target.value as UserRole)}
-                                className={`font-bold text-[11px] px-2 py-1 rounded-lg border outline-none ${
-                                  isLegacy ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                                onChange={(val) => handleRoleChange(u, val as UserRole)}
+                                searchable={false}
+                                menuMinWidth={160}
+                                sheetTitle="選擇職位角色"
+                                ariaLabel={`${u.name} 的職位角色`}
+                                options={[
+                                  { value: 'admin', label: `${ROLE_LABELS.admin} (admin)`, dotClassName: 'bg-[#7A6A94]' },
+                                  { value: 'manager', label: `${ROLE_LABELS.manager} (manager)`, dotClassName: 'bg-[#5D7586]' },
+                                  { value: 'staff', label: `${ROLE_LABELS.staff} (staff)`, dotClassName: 'bg-[#4A6356]' }
+                                ]}
+                                triggerClassName={`font-bold text-[11px] px-2.5 py-1.5 rounded-lg border outline-none transition-all ${
+                                  isLegacy ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer hover:brightness-95'
                                 } ${
                                   u.role === 'admin'
-                                    ? 'bg-purple-50 text-purple-700 border-purple-200'
+                                    ? 'bg-[#F0ECF5] text-[#5B4D73] border-[#D9D0E5]'
                                     : u.role === 'manager'
-                                    ? 'bg-blue-50 text-blue-700 border-blue-200'
-                                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    ? 'bg-[#EEF2F5] text-[#455B6B] border-[#CED8E0]'
+                                    : 'bg-[#E3ECE6] text-[#4A6356] border-[#C5D8CC]'
                                 }`}
-                              >
-                                <option value="admin">{ROLE_LABELS.admin} (admin)</option>
-                                <option value="manager">{ROLE_LABELS.manager} (manager)</option>
-                                <option value="staff">{ROLE_LABELS.staff} (staff)</option>
-                              </select>
+                              />
                             </td>
 
                             <td className="p-3.5">
@@ -1104,15 +1110,18 @@ export const PermissionSettingsModal: React.FC<PermissionSettingsModalProps> = (
                   </div>
                   <div>
                     <label className="block font-bold text-slate-700 mb-1">預設職位角色</label>
-                    <select
+                    <MorandiSelect
                       value={newUserData.role}
-                      onChange={(e) => setNewUserData({ ...newUserData, role: e.target.value as UserRole })}
-                      className="w-full p-2.5 border border-slate-200 rounded-xl outline-none font-bold"
-                    >
-                      <option value="staff">{ROLE_LABELS.staff} (staff) - 僅能看/改自己被指派的單</option>
-                      <option value="manager">{ROLE_LABELS.manager} (manager) - 依矩陣開放營運權限</option>
-                      <option value="admin">{ROLE_LABELS.admin} (admin) - 擁有全部功能</option>
-                    </select>
+                      onChange={(val) => setNewUserData({ ...newUserData, role: val as UserRole })}
+                      searchable={false}
+                      sheetTitle="選擇預設職位角色"
+                      options={[
+                        { value: 'staff', label: `${ROLE_LABELS.staff} (staff)`, hint: '僅能看/改自己被指派的單', dotClassName: 'bg-[#4A6356]' },
+                        { value: 'manager', label: `${ROLE_LABELS.manager} (manager)`, hint: '依矩陣開放營運權限', dotClassName: 'bg-[#5D7586]' },
+                        { value: 'admin', label: `${ROLE_LABELS.admin} (admin)`, hint: '擁有全部功能', dotClassName: 'bg-[#7A6A94]' }
+                      ]}
+                      triggerClassName="w-full h-11 px-3 bg-[#FAF9F6] border border-[#E4E0D8] rounded-xl text-sm font-bold text-morandi-charcoal hover:border-[#CFCAC0] focus:border-morandi-blue focus:ring-2 focus:ring-morandi-blue/15 outline-none transition-all"
+                    />
                   </div>
                   <div className="pt-3 flex gap-2">
                     <button type="button" onClick={() => setShowAddModal(false)} className="flex-1 py-2 font-bold bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-xl cursor-pointer">

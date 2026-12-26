@@ -20,6 +20,8 @@ import {
   ReminderRecipientMode,
   ReminderConditionStatus
 } from '../../types';
+import { MorandiSelect } from '../ui/MorandiSelect';
+import { MorandiTimePicker } from '../ui/MorandiTimePicker';
 
 export interface StaffOption {
   userId: string;
@@ -429,18 +431,18 @@ export const RuleBuilder: React.FC<RuleBuilderProps> = ({
         <div className="flex flex-col sm:flex-row gap-3">
           <div className="flex-1">
             <label className="block text-xs font-medium text-slate-500 mb-1.5">提醒時間</label>
-            <input
-              type="time"
+            <MorandiTimePicker
               value={rule.timeToNotify || ''}
-              onChange={(e) => {
-                let val = e.target.value;
+              sheetTitle="選擇提醒時間"
+              ariaLabel="提醒時間"
+              onChange={(val) => {
                 if (val && val.includes(':')) {
                   const [h, m] = val.split(':');
                   val = `${h.padStart(2, '0')}:${m.padStart(2, '0')}`;
                 }
                 updateRule({ timeToNotify: val });
               }}
-              className="w-full min-h-[44px] px-3 bg-slate-50 border border-slate-200 rounded-xl text-base font-bold text-slate-900 tabular-nums outline-none focus:border-slate-400"
+              triggerClassName="w-full min-h-[44px] px-3 bg-slate-50 border border-slate-200 rounded-xl text-base font-bold text-slate-900 tabular-nums hover:border-[#CFCAC0] focus:border-morandi-blue focus:ring-2 focus:ring-morandi-blue/15 outline-none transition-all"
             />
           </div>
 
@@ -670,11 +672,24 @@ export const RuleBuilder: React.FC<RuleBuilderProps> = ({
                   {/* 狀況 */}
                   <div>
                     <label className="block text-xs text-slate-500 mb-1">發生狀況</label>
-                    <select
-                      className="w-full min-h-[42px] bg-white border border-slate-200 rounded-xl text-sm px-3 font-medium outline-none focus:border-slate-400"
+                    <MorandiSelect
                       value={cond.status}
-                      onChange={(e) => {
-                        const nextStatus = e.target.value as ReminderConditionStatus;
+                      searchable={false}
+                      sheetTitle="選擇發生狀況"
+                      ariaLabel="發生狀況"
+                      menuMinWidth={240}
+                      options={[
+                        { value: 'UNORDERED', label: '未訂購', hint: '異常與漏單 · 非公休日無有效單', dotClassName: 'bg-[#C79F98]' },
+                        { value: 'PENDING', label: '狀態為待處理', hint: '異常與漏單', dotClassName: 'bg-[#C7A680]' },
+                        { value: 'UNASSIGNED', label: '尚未指派司機', hint: '訂單狀態監控', dotClassName: 'bg-[#9C7C58]' },
+                        { value: 'READY_OR_PENDING', label: '尚待出貨／未結案', hint: '訂單狀態監控', dotClassName: 'bg-[#5D7586]' },
+                        { value: 'HAS_PRODUCT', label: '含下列指定品項', hint: '訂單狀態監控', dotClassName: 'bg-[#4A6356]' },
+                        ...(cond.status === 'ACTIVE_ORDERS'
+                          ? [{ value: 'ACTIVE_ORDERS', label: '有有效訂單（舊版）', hint: '訂單狀態監控', dotClassName: 'bg-[#8C8984]' }]
+                          : [])
+                      ]}
+                      onChange={(val) => {
+                        const nextStatus = val as ReminderConditionStatus;
                         const newConds = [...rule.conditions];
                         const updatedCond = { ...newConds[cIdx], status: nextStatus };
                         if (nextStatus === 'UNORDERED') {
@@ -702,20 +717,8 @@ export const RuleBuilder: React.FC<RuleBuilderProps> = ({
                             : {})
                         });
                       }}
-                    >
-                      <optgroup label="異常與漏單">
-                        <option value="UNORDERED">未訂購（非公休日無有效單）</option>
-                        <option value="PENDING">狀態為待處理</option>
-                      </optgroup>
-                      <optgroup label="訂單狀態監控">
-                        <option value="UNASSIGNED">尚未指派司機</option>
-                        <option value="READY_OR_PENDING">尚待出貨／未結案</option>
-                        <option value="HAS_PRODUCT">含下列指定品項</option>
-                        {cond.status === 'ACTIVE_ORDERS' && (
-                          <option value="ACTIVE_ORDERS">有有效訂單（舊版）</option>
-                        )}
-                      </optgroup>
-                    </select>
+                      triggerClassName="w-full min-h-[42px] bg-white border border-slate-200 rounded-xl text-sm px-3 font-medium text-morandi-charcoal hover:border-[#CFCAC0] focus:border-morandi-blue focus:ring-2 focus:ring-morandi-blue/15 outline-none transition-all"
+                    />
                   </div>
 
                   {/* 指定店家 */}

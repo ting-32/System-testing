@@ -21,6 +21,8 @@ import { WEEKDAYS, DELIVERY_METHODS, ORDERING_HABITS, UNITS, isWalkInCustomer } 
 import { buttonTap } from '../animations';
 import { ProductPicker } from '../ProductPicker';
 import { HolidayCalendar } from '../HolidayCalendar';
+import { MorandiSelect } from '../ui/MorandiSelect';
+import { MorandiTimePicker } from '../ui/MorandiTimePicker';
 import { getUpcomingHolidays, isDateInOffDays } from '../../utils';
 
 interface CustomerFormModalProps {
@@ -38,8 +40,6 @@ type MobileTab = 'basic' | 'items' | 'advanced';
 
 const INPUT_CLASS =
   'w-full h-12 lg:h-11 px-3.5 bg-[#FAF9F6] border border-[#E4E0D8] rounded-xl text-sm font-semibold text-morandi-charcoal placeholder:text-[#AEAAA2] outline-none focus:bg-white focus:border-morandi-blue focus:ring-2 focus:ring-morandi-blue/15 transition-all';
-
-const SELECT_CLASS = `${INPUT_CLASS} appearance-none pr-9 cursor-pointer`;
 
 const LABEL_CLASS = 'block text-xs font-semibold text-morandi-pebble mb-1.5';
 
@@ -344,74 +344,115 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
                       <h3 className="text-sm font-bold text-morandi-charcoal">配送與習慣</h3>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div className="space-y-4">
+                      {/* 配送方式：4 項直接攤開 2×2 按鈕 */}
                       <div>
                         <label className={LABEL_CLASS}>配送方式</label>
-                        <div className="relative">
-                          <select
-                            value={customerForm.deliveryMethod || ''}
-                            onChange={(e) => setCustomerForm({ ...customerForm, deliveryMethod: e.target.value })}
-                            className={SELECT_CLASS}
-                          >
-                            <option value="">選擇配送方式...</option>
-                            {DELIVERY_METHODS.map(method => (
-                              <option key={method} value={method}>
+                        <div className="grid grid-cols-2 gap-2">
+                          {DELIVERY_METHODS.map((method) => {
+                            const active = (customerForm.deliveryMethod || '') === method;
+                            return (
+                              <button
+                                key={method}
+                                type="button"
+                                onClick={() =>
+                                  setCustomerForm({
+                                    ...customerForm,
+                                    deliveryMethod: active ? '' : method
+                                  })
+                                }
+                                className={`h-11 px-3 rounded-xl border text-sm font-semibold transition-all ${
+                                  active
+                                    ? 'bg-[#EEF2F5] border-morandi-blue text-morandi-blue font-bold ring-1 ring-morandi-blue/25'
+                                    : 'bg-[#FAF9F6] border-[#E4E0D8] text-morandi-charcoal hover:bg-[#F2F0E9]'
+                                }`}
+                              >
                                 {method}
-                              </option>
-                            ))}
-                          </select>
-                          <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-morandi-pebble pointer-events-none" />
+                              </button>
+                            );
+                          })}
                         </div>
                       </div>
 
+                      {/* 預定習慣：3 項分段按鈕 + 色點 */}
                       <div>
                         <label className={LABEL_CLASS}>預定習慣</label>
-                        <div className="relative">
-                          <select
-                            value={customerForm.paymentTerm || 'regular'}
-                            onChange={(e) => handlePaymentTermChange(e.target.value)}
-                            className={SELECT_CLASS}
-                          >
-                            {ORDERING_HABITS.map(habit => (
-                              <option key={habit.value} value={habit.value}>
-                                {habit.label}
-                              </option>
-                            ))}
-                          </select>
-                          <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-morandi-pebble pointer-events-none" />
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {ORDERING_HABITS.map((habit) => {
+                            const currentTerm = customerForm.paymentTerm || 'regular';
+                            const active =
+                              currentTerm === habit.value ||
+                              (habit.value === 'regular' && currentTerm === 'daily') ||
+                              (habit.value === 'occasional' && currentTerm === 'weekly');
+                            const shortLabel =
+                              habit.value === 'regular'
+                                ? '固定預訂'
+                                : habit.value === 'occasional'
+                                ? '非每日預訂'
+                                : '散客';
+                            const dotClass =
+                              habit.value === 'regular'
+                                ? 'bg-morandi-green-text'
+                                : habit.value === 'occasional'
+                                ? 'bg-morandi-amber-text'
+                                : 'bg-morandi-pebble';
+                            const activeClass =
+                              habit.value === 'regular'
+                                ? 'bg-morandi-green-bg border-morandi-green-text/60 text-morandi-green-text ring-1 ring-morandi-green-text/25'
+                                : habit.value === 'occasional'
+                                ? 'bg-morandi-amber-bg border-morandi-amber-text/60 text-morandi-amber-text ring-1 ring-morandi-amber-text/25'
+                                : 'bg-[#ECEAE4] border-morandi-pebble/60 text-morandi-charcoal ring-1 ring-morandi-pebble/25';
+
+                            return (
+                              <button
+                                key={habit.value}
+                                type="button"
+                                onClick={() => handlePaymentTermChange(habit.value)}
+                                className={`h-11 px-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
+                                  active
+                                    ? activeClass
+                                    : 'bg-[#FAF9F6] border-[#E4E0D8] text-morandi-pebble hover:bg-[#F2F0E9] hover:text-morandi-charcoal'
+                                }`}
+                              >
+                                <span className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`} />
+                                <span>{shortLabel}</span>
+                              </button>
+                            );
+                          })}
                         </div>
                       </div>
 
-                      {!isWalkIn && (
-                        <div>
-                          <label className={LABEL_CLASS}>配送時間</label>
-                          <input
-                            type="time"
-                            className={`${INPUT_CLASS} tabular-nums`}
-                            value={customerForm.deliveryTime || '08:00'}
-                            onChange={(e) => setCustomerForm({ ...customerForm, deliveryTime: e.target.value })}
-                          />
-                        </div>
-                      )}
+                      {/* 配送時間 + 預設趟數：客製莫蘭迪選擇器 */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                        {!isWalkIn && (
+                          <div>
+                            <label className={LABEL_CLASS}>配送時間</label>
+                            <MorandiTimePicker
+                              value={customerForm.deliveryTime || '08:00'}
+                              onChange={(nextTime) =>
+                                setCustomerForm({ ...customerForm, deliveryTime: nextTime })
+                              }
+                              sheetTitle="選擇配送時間"
+                            />
+                          </div>
+                        )}
 
-                      <div className={isWalkIn ? 'sm:col-span-2' : ''}>
-                        <label className={LABEL_CLASS}>預設趟數</label>
-                        <div className="relative">
-                          <select
+                        <div className={isWalkIn ? 'sm:col-span-2' : ''}>
+                          <label className={LABEL_CLASS}>預設趟數</label>
+                          <MorandiSelect
                             value={customerForm.defaultTrip || ''}
-                            onChange={(e) => setCustomerForm(prev => ({ ...prev, defaultTrip: e.target.value }))}
-                            className={SELECT_CLASS}
-                          >
-                            <option value="">選擇預設趟數...</option>
-                            {availableTrips
-                              .filter(t => t !== '未分配')
-                              .map(trip => (
-                                <option key={trip} value={trip}>
-                                  {trip}
-                                </option>
-                              ))}
-                          </select>
-                          <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-morandi-pebble pointer-events-none" />
+                            onChange={(val) =>
+                              setCustomerForm((prev) => ({ ...prev, defaultTrip: val }))
+                            }
+                            placeholder="選擇預設趟數..."
+                            sheetTitle="選擇預設趟數"
+                            options={[
+                              { value: '', label: '未指定' },
+                              ...availableTrips
+                                .filter((t) => t !== '未分配')
+                                .map((trip) => ({ value: trip, label: trip }))
+                            ]}
+                          />
                         </div>
                       </div>
                     </div>
@@ -567,25 +608,20 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
                                     }}
                                   />
 
-                                  <div className="relative">
-                                    <select
-                                      value={item.unit || '斤'}
-                                      aria-label="單位"
-                                      onChange={(e) => {
-                                        const newItems = [...(customerForm.defaultItems || [])];
-                                        newItems[idx].unit = e.target.value;
-                                        setCustomerForm({ ...customerForm, defaultItems: newItems });
-                                      }}
-                                      className="w-[4.5rem] h-11 sm:h-10 pl-2.5 pr-6 bg-white rounded-lg text-sm font-semibold text-morandi-charcoal outline-none border border-[#E4E0D8] appearance-none cursor-pointer focus:border-morandi-blue"
-                                    >
-                                      {UNITS.map(u => (
-                                        <option key={u} value={u}>
-                                          {u}
-                                        </option>
-                                      ))}
-                                    </select>
-                                    <ChevronDown className="w-3.5 h-3.5 text-morandi-pebble absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
-                                  </div>
+                                  <MorandiSelect
+                                    value={item.unit || '斤'}
+                                    ariaLabel="單位"
+                                    sheetTitle="選擇單位"
+                                    searchable={false}
+                                    menuMinWidth={120}
+                                    onChange={(val) => {
+                                      const newItems = [...(customerForm.defaultItems || [])];
+                                      newItems[idx].unit = val;
+                                      setCustomerForm({ ...customerForm, defaultItems: newItems });
+                                    }}
+                                    options={UNITS.map((u) => ({ value: u, label: u }))}
+                                    triggerClassName="w-[4.5rem] h-11 sm:h-10 px-2.5 bg-white rounded-lg text-sm font-semibold text-morandi-charcoal outline-none border border-[#E4E0D8] hover:border-morandi-blue transition-colors"
+                                  />
 
                                   <button
                                     type="button"
@@ -628,15 +664,17 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
                                     <label className="text-xs font-semibold text-morandi-pebble">
                                       獨立時間 (選填)
                                     </label>
-                                    <input
-                                      type="time"
-                                      className="h-8 px-2 text-xs bg-white border border-[#E4E0D8] rounded-lg font-semibold text-morandi-charcoal tabular-nums outline-none focus:border-morandi-blue"
+                                    <MorandiTimePicker
                                       value={item.deliveryTime || ''}
-                                      onChange={(e) => {
+                                      placeholder="未設定"
+                                      sheetTitle="獨立配送時間 (選填)"
+                                      allowClear
+                                      onChange={(val) => {
                                         const newItems = [...(customerForm.defaultItems || [])];
-                                        newItems[idx].deliveryTime = e.target.value;
+                                        newItems[idx].deliveryTime = val;
                                         setCustomerForm({ ...customerForm, defaultItems: newItems });
                                       }}
+                                      triggerClassName="h-9 w-28 px-2.5 text-xs bg-white border border-[#E4E0D8] rounded-lg font-semibold text-morandi-charcoal tabular-nums outline-none hover:border-morandi-blue transition-colors"
                                     />
                                   </div>
                                   {item.deliveryTime && (
@@ -736,21 +774,16 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
                           }}
                         />
 
-                        <div className="relative">
-                          <select
-                            value={tempPriceUnit}
-                            aria-label="計價單位"
-                            onChange={(e) => setTempPriceUnit(e.target.value)}
-                            className="w-[4.5rem] h-11 sm:h-10 pl-2.5 pr-6 bg-white rounded-lg text-sm font-semibold text-morandi-charcoal outline-none border border-[#E4E0D8] appearance-none cursor-pointer focus:border-morandi-blue"
-                          >
-                            {UNITS.map(u => (
-                              <option key={u} value={u}>
-                                {u}
-                              </option>
-                            ))}
-                          </select>
-                          <ChevronDown className="w-3.5 h-3.5 text-morandi-pebble absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
-                        </div>
+                        <MorandiSelect
+                          value={tempPriceUnit}
+                          ariaLabel="計價單位"
+                          sheetTitle="選擇計價單位"
+                          searchable={false}
+                          menuMinWidth={120}
+                          onChange={setTempPriceUnit}
+                          options={UNITS.map((u) => ({ value: u, label: u }))}
+                          triggerClassName="w-[4.5rem] h-11 sm:h-10 px-2.5 bg-white rounded-lg text-sm font-semibold text-morandi-charcoal outline-none border border-[#E4E0D8] hover:border-morandi-blue transition-colors"
+                        />
 
                         <button
                           type="button"

@@ -11,6 +11,7 @@ import { formatTimeDisplay } from '../utils';
 import { ReportHeroSection } from './reports/ReportHeroSection';
 import { ReportAggregatedTable } from './reports/ReportAggregatedTable';
 import { escapeHtml } from '../utils/sanitize';
+import { MorandiSelect } from './ui/MorandiSelect';
 
 const COLORS = ['#5b7a8c', '#a8b8c2', '#d9e0e5', '#899da9', '#cbd5db', '#718c9e'];
 
@@ -487,16 +488,19 @@ export const CustomerReportModal: React.FC<CustomerReportModalProps> = ({
                </div>
              ) : (
                <div className="relative">
-                 <select 
-                   className="pl-9 pr-3 py-2 bg-morandi-oatmeal/50 rounded-xl text-sm font-bold border border-slate-100 outline-none focus:ring-2 focus:ring-morandi-blue transition-all appearance-none min-w-[100px]"
+                 <MorandiSelect
                    value={reportYear}
-                   onChange={e => setReportYear(e.target.value)}
-                 >
-                   {Array.from({ length: 11 }, (_, i) => new Date().getFullYear() - 5 + i).map(y => (
-                     <option key={y} value={y.toString()}>{y}年</option>
-                   ))}
-                 </select>
-                 <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                   onChange={setReportYear}
+                   sheetTitle="選擇報表年份"
+                   searchable={false}
+                   menuMinWidth={128}
+                   options={Array.from({ length: 11 }, (_, i) => {
+                     const y = (new Date().getFullYear() - 5 + i).toString();
+                     return { value: y, label: `${y}年` };
+                   })}
+                   triggerClassName="pl-9 pr-3 py-2 bg-morandi-oatmeal/50 rounded-xl text-sm font-bold text-morandi-charcoal border border-slate-100 outline-none hover:border-[#CFCAC0] focus:border-morandi-blue focus:ring-2 focus:ring-morandi-blue/20 transition-all min-w-[116px]"
+                 />
+                 <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
                </div>
              )}
              <button onClick={handlePrint} className="flex items-center gap-2 px-4 py-2 bg-morandi-blue text-white rounded-xl text-sm font-bold shadow-md hover:bg-slate-600 transition-colors">

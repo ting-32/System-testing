@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { BatchCleanOrdersModal } from '../components/BatchCleanOrdersModal';
+import { MorandiSelect } from '../components/ui/MorandiSelect';
 
 // 相容不同資料來源（純文字欄位或結構化子品項陣列）
 export interface OrderDispatchItem {
@@ -595,22 +596,27 @@ export const OrderDispatchPage: React.FC = () => {
                         >
                           {/* 主管/管理員：互動式指派下拉選單 */}
                           <div className="relative inline-block w-48">
-                            <select
+                            <MorandiSelect
                               value={order.assigned_to || ''}
-                              onChange={(e) => handleAssign(order.order_id, e.target.value)}
-                              className={`w-full text-xs font-semibold py-1.5 px-2.5 rounded-lg border outline-none transition-all cursor-pointer ${
+                              onChange={(val) => handleAssign(order.order_id, val)}
+                              sheetTitle="指派責任人"
+                              ariaLabel="指派責任人"
+                              menuMinWidth={210}
+                              options={[
+                                { value: '', label: '未指派責任人', dotClassName: 'bg-[#C7A680]' },
+                                ...staffList.map(s => ({
+                                  value: s.userId,
+                                  label: s.name,
+                                  hint: s.line_user_id ? 'LINE 派工已連線' : '尚未綁定 LINE',
+                                  dotClassName: s.line_user_id ? 'bg-[#4A6356]' : 'bg-[#CFCAC0]'
+                                }))
+                              ]}
+                              triggerClassName={`w-full text-xs font-semibold py-1.5 px-2.5 rounded-lg border outline-none transition-all cursor-pointer ${
                                 order.assigned_to
-                                  ? 'bg-slate-50 border-slate-300 text-slate-800 focus:ring-2 focus:ring-slate-800/10'
-                                  : 'bg-amber-50/70 border-amber-300 text-amber-900 font-bold focus:ring-2 focus:ring-amber-500/20'
+                                  ? 'bg-slate-50 border-slate-300 text-slate-800 hover:border-slate-400'
+                                  : 'bg-amber-50/70 border-amber-300 text-amber-900 font-bold hover:border-amber-400'
                               }`}
-                            >
-                              <option value="">⚠️ 未指派責任人</option>
-                              {staffList.map(s => (
-                                <option key={s.userId} value={s.userId}>
-                                  {s.name} {s.line_user_id ? '💬 [LINE已連線]' : ''}
-                                </option>
-                              ))}
-                            </select>
+                            />
                             {order.assigned_to && (
                               <div className="mt-1 flex items-center gap-1 text-[10px]">
                                 {staffList.find(s => s.userId === order.assigned_to)?.line_user_id ? (
@@ -630,21 +636,23 @@ export const OrderDispatchPage: React.FC = () => {
 
                       {/* 狀態變更選單 */}
                       <td className="p-4">
-                        <select
+                        <MorandiSelect
                           value={order.status || 'PENDING'}
                           disabled={!canChangeStatus}
-                          onChange={(e) => handleStatusChange(order.order_id, e.target.value)}
-                          title={canChangeStatus ? '點擊變更狀態' : '僅指派責任人或主管可更動'}
-                          className={`text-xs font-bold py-1.5 px-2.5 rounded-lg border outline-none transition-all ${
+                          searchable={false}
+                          align="right"
+                          menuMinWidth={148}
+                          sheetTitle="變更訂單狀態"
+                          ariaLabel="訂單狀態"
+                          onChange={(val) => handleStatusChange(order.order_id, val)}
+                          options={STATUS_OPTIONS.map(opt => ({
+                            value: opt.value,
+                            label: opt.label
+                          }))}
+                          triggerClassName={`text-xs font-bold py-1.5 px-2.5 rounded-lg border outline-none transition-all ${
                             STATUS_OPTIONS.find(s => s.value === order.status)?.color || 'bg-slate-50 text-slate-700 border-slate-200'
-                          } ${canChangeStatus ? 'cursor-pointer hover:opacity-90 focus:ring-2 focus:ring-slate-800/10' : 'cursor-not-allowed opacity-60'}`}
-                        >
-                          {STATUS_OPTIONS.map(opt => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
+                          } ${canChangeStatus ? 'cursor-pointer hover:opacity-90' : 'cursor-not-allowed opacity-60'}`}
+                        />
                       </td>
 
                       {/* 刪除操作 (嚴格限 admin 權限) */}

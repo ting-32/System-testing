@@ -24,6 +24,8 @@ import { triggerHaptic } from './animations';
 import { HolidayCalendar } from './HolidayCalendar';
 import { usePermission } from '../hooks/usePermission';
 import { QuickModeAction } from '../utils/quickMode';
+import { MorandiSelect } from './ui/MorandiSelect';
+import { MorandiTimePicker } from './ui/MorandiTimePicker';
 
 interface LiffQuickPanelProps {
   initialAction: QuickModeAction;
@@ -1043,10 +1045,11 @@ export const LiffQuickPanel: React.FC<LiffQuickPanelProps> = ({
                       className="space-y-2 pb-2.5 border-b border-slate-100 last:border-b-0"
                     >
                       <div className="flex items-center gap-2">
-                        <select
+                        <MorandiSelect
                           value={item.productId}
-                          onChange={(e) => {
-                            const pid = e.target.value;
+                          sheetTitle="選擇品項"
+                          className="flex-1 min-w-0"
+                          onChange={(pid) => {
                             const prod = productNameMap.get(pid);
                             setCreateDraft((prev) => {
                               const nextItems = [...prev.items];
@@ -1059,17 +1062,14 @@ export const LiffQuickPanel: React.FC<LiffQuickPanelProps> = ({
                               return { ...prev, items: nextItems };
                             });
                           }}
-                          className="flex-1 min-h-[44px] px-2.5 bg-[#F2F0E9]/70 rounded-xl text-sm font-semibold text-[#3E3C3A] border border-black/[0.08] outline-none"
-                        >
-                          {!productNameMap.has(item.productId) && (
-                            <option value={item.productId}>{item.productName || item.productId}</option>
-                          )}
-                          {products.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.name}
-                            </option>
-                          ))}
-                        </select>
+                          options={[
+                            ...(!productNameMap.has(item.productId)
+                              ? [{ value: item.productId, label: item.productName || item.productId }]
+                              : []),
+                            ...products.map((p) => ({ value: p.id, label: p.name }))
+                          ]}
+                          triggerClassName="w-full min-h-[44px] px-2.5 bg-[#F2F0E9]/70 rounded-xl text-sm font-semibold text-[#3E3C3A] border border-black/[0.08] outline-none hover:border-[#CFCAC0] focus:border-morandi-blue transition-all"
+                        />
 
                         {createDraft.items.length > 1 && (
                           <button
@@ -1141,23 +1141,22 @@ export const LiffQuickPanel: React.FC<LiffQuickPanelProps> = ({
                           <Plus className="w-4 h-4" />
                         </button>
 
-                        <select
+                        <MorandiSelect
                           value={item.unit || '斤'}
-                          onChange={(e) =>
+                          searchable={false}
+                          sheetTitle="選擇單位"
+                          menuMinWidth={108}
+                          className="w-[74px] shrink-0"
+                          onChange={(val) =>
                             setCreateDraft((prev) => {
                               const nextItems = [...prev.items];
-                              nextItems[idx] = { ...nextItems[idx], unit: e.target.value };
+                              nextItems[idx] = { ...nextItems[idx], unit: val };
                               return { ...prev, items: nextItems };
                             })
                           }
-                          className="min-h-[44px] px-2.5 bg-[#F2F0E9]/70 rounded-xl text-sm font-semibold text-[#3E3C3A] border border-black/[0.08]"
-                        >
-                          {UNITS.map((u) => (
-                            <option key={u} value={u}>
-                              {u}
-                            </option>
-                          ))}
-                        </select>
+                          options={UNITS.map((u) => ({ value: u, label: u }))}
+                          triggerClassName="w-full min-h-[44px] px-2.5 bg-[#F2F0E9]/70 rounded-xl text-sm font-semibold text-[#3E3C3A] border border-black/[0.08] outline-none hover:border-[#CFCAC0] focus:border-morandi-blue transition-all"
+                        />
                       </div>
                     </div>
                   ))}
@@ -1179,53 +1178,50 @@ export const LiffQuickPanel: React.FC<LiffQuickPanelProps> = ({
 
                 {/* 時間 / 車趟 / 配送方式 / 備註 */}
                 <div className="grid grid-cols-2 gap-2">
-                  <div className="relative">
-                    <Clock className="w-3.5 h-3.5 text-[#8C8984] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="time"
-                      value={createDraft.deliveryTime}
-                      onChange={(e) =>
-                        setCreateDraft((prev) => ({ ...prev, deliveryTime: e.target.value }))
-                      }
-                      className="w-full min-h-[44px] pl-8 pr-2 bg-[#F2F0E9]/60 border border-black/[0.08] rounded-xl text-xs font-semibold tabular-nums"
-                    />
-                  </div>
-
-                  <select
-                    value={createDraft.trip}
-                    onChange={(e) =>
-                      setCreateDraft((prev) => ({ ...prev, trip: e.target.value }))
+                  <MorandiTimePicker
+                    value={createDraft.deliveryTime}
+                    placeholder="配送時間"
+                    sheetTitle="選擇配送時間"
+                    allowClear
+                    onChange={(val) =>
+                      setCreateDraft((prev) => ({ ...prev, deliveryTime: val }))
                     }
-                    className="w-full min-h-[44px] px-2.5 bg-[#F2F0E9]/60 border border-black/[0.08] rounded-xl text-xs font-semibold"
-                  >
-                    {!trips.includes('未分配') && <option value="未分配">未分配</option>}
-                    {createDraft.trip &&
+                    triggerClassName="w-full min-h-[44px] px-3 bg-[#F2F0E9]/60 border border-black/[0.08] rounded-xl text-xs font-semibold tabular-nums hover:border-[#CFCAC0] focus:border-morandi-blue outline-none transition-all"
+                  />
+
+                  <MorandiSelect
+                    value={createDraft.trip}
+                    sheetTitle="選擇車趟"
+                    menuMinWidth={160}
+                    onChange={(val) =>
+                      setCreateDraft((prev) => ({ ...prev, trip: val }))
+                    }
+                    options={[
+                      ...(!trips.includes('未分配') ? [{ value: '未分配', label: '未分配' }] : []),
+                      ...(createDraft.trip &&
                       createDraft.trip !== '未分配' &&
-                      !trips.includes(createDraft.trip) && (
-                        <option value={createDraft.trip}>{createDraft.trip}</option>
-                      )}
-                    {trips.map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
-                    ))}
-                  </select>
+                      !trips.includes(createDraft.trip)
+                        ? [{ value: createDraft.trip, label: createDraft.trip }]
+                        : []),
+                      ...trips.map((t) => ({ value: t, label: t }))
+                    ]}
+                    triggerClassName="w-full min-h-[44px] px-2.5 bg-[#F2F0E9]/60 border border-black/[0.08] rounded-xl text-xs font-semibold text-[#3E3C3A] hover:border-[#CFCAC0] focus:border-morandi-blue outline-none transition-all"
+                  />
                 </div>
 
-                <select
+                <MorandiSelect
                   value={createDraft.deliveryMethod}
-                  onChange={(e) =>
-                    setCreateDraft((prev) => ({ ...prev, deliveryMethod: e.target.value }))
+                  searchable={false}
+                  sheetTitle="選擇配送方式"
+                  onChange={(val) =>
+                    setCreateDraft((prev) => ({ ...prev, deliveryMethod: val }))
                   }
-                  className="w-full min-h-[44px] px-3 bg-[#F2F0E9]/60 border border-black/[0.08] rounded-xl text-xs font-semibold"
-                >
-                  <option value="">未指定配送方式</option>
-                  {DELIVERY_METHODS.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
+                  options={[
+                    { value: '', label: '未指定配送方式' },
+                    ...DELIVERY_METHODS.map((m) => ({ value: m, label: m }))
+                  ]}
+                  triggerClassName="w-full min-h-[44px] px-3 bg-[#F2F0E9]/60 border border-black/[0.08] rounded-xl text-xs font-semibold text-[#3E3C3A] hover:border-[#CFCAC0] focus:border-morandi-blue outline-none transition-all"
+                />
 
                 <input
                   type="text"
@@ -1433,10 +1429,11 @@ export const LiffQuickPanel: React.FC<LiffQuickPanelProps> = ({
                             {editDraft.items.map((item, idx) => (
                               <div key={idx} className="space-y-2 pb-2.5 border-b border-slate-100 last:border-b-0">
                                 <div className="flex items-center gap-2">
-                                  <select
+                                  <MorandiSelect
                                     value={item.productId}
-                                    onChange={(e) => {
-                                      const pid = e.target.value;
+                                    sheetTitle="選擇品項"
+                                    className="flex-1 min-w-0"
+                                    onChange={(pid) => {
                                       const prod = productNameMap.get(pid);
                                       setEditDraft((prev) => {
                                         if (!prev) return prev;
@@ -1450,17 +1447,14 @@ export const LiffQuickPanel: React.FC<LiffQuickPanelProps> = ({
                                         return { ...prev, items: nextItems };
                                       });
                                     }}
-                                    className="flex-1 min-h-[44px] px-2.5 bg-[#F2F0E9]/70 rounded-xl text-sm font-semibold text-[#3E3C3A] border border-black/[0.08] outline-none"
-                                  >
-                                    {!productNameMap.has(item.productId) && (
-                                      <option value={item.productId}>{item.productName || item.productId}</option>
-                                    )}
-                                    {products.map((p) => (
-                                      <option key={p.id} value={p.id}>
-                                        {p.name}
-                                      </option>
-                                    ))}
-                                  </select>
+                                    options={[
+                                      ...(!productNameMap.has(item.productId)
+                                        ? [{ value: item.productId, label: item.productName || item.productId }]
+                                        : []),
+                                      ...products.map((p) => ({ value: p.id, label: p.name }))
+                                    ]}
+                                    triggerClassName="w-full min-h-[44px] px-2.5 bg-[#F2F0E9]/70 rounded-xl text-sm font-semibold text-[#3E3C3A] border border-black/[0.08] outline-none hover:border-[#CFCAC0] focus:border-morandi-blue transition-all"
+                                  />
 
                                   {editDraft.items.length > 1 && (
                                     <button
@@ -1535,24 +1529,23 @@ export const LiffQuickPanel: React.FC<LiffQuickPanelProps> = ({
                                     <Plus className="w-4 h-4" />
                                   </button>
 
-                                  <select
+                                  <MorandiSelect
                                     value={item.unit || '斤'}
-                                    onChange={(e) =>
+                                    searchable={false}
+                                    sheetTitle="選擇單位"
+                                    menuMinWidth={108}
+                                    className="w-[74px] shrink-0"
+                                    onChange={(val) =>
                                       setEditDraft((prev) => {
                                         if (!prev) return prev;
                                         const nextItems = [...prev.items];
-                                        nextItems[idx] = { ...nextItems[idx], unit: e.target.value };
+                                        nextItems[idx] = { ...nextItems[idx], unit: val };
                                         return { ...prev, items: nextItems };
                                       })
                                     }
-                                    className="min-h-[44px] px-2.5 bg-[#F2F0E9]/70 rounded-xl text-sm font-semibold text-[#3E3C3A] border border-black/[0.08]"
-                                  >
-                                    {UNITS.map((u) => (
-                                      <option key={u} value={u}>
-                                        {u}
-                                      </option>
-                                    ))}
-                                  </select>
+                                    options={UNITS.map((u) => ({ value: u, label: u }))}
+                                    triggerClassName="w-full min-h-[44px] px-2.5 bg-[#F2F0E9]/70 rounded-xl text-sm font-semibold text-[#3E3C3A] border border-black/[0.08] outline-none hover:border-[#CFCAC0] focus:border-morandi-blue transition-all"
+                                  />
                                 </div>
                               </div>
                             ))}
@@ -1585,31 +1578,27 @@ export const LiffQuickPanel: React.FC<LiffQuickPanelProps> = ({
                             </button>
 
                             <div className="grid grid-cols-2 gap-2">
-                              <div className="relative">
-                                <Clock className="w-3.5 h-3.5 text-[#8C8984] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                                <input
-                                  type="time"
-                                  value={editDraft.deliveryTime}
-                                  onChange={(e) =>
-                                    setEditDraft((prev) => (prev ? { ...prev, deliveryTime: e.target.value } : prev))
-                                  }
-                                  className="w-full min-h-[44px] pl-8 pr-2 bg-[#F2F0E9]/60 border border-black/[0.08] rounded-xl text-xs font-semibold tabular-nums"
-                                />
-                              </div>
-
-                              <select
-                                value={editDraft.trip}
-                                onChange={(e) =>
-                                  setEditDraft((prev) => (prev ? { ...prev, trip: e.target.value } : prev))
+                              <MorandiTimePicker
+                                value={editDraft.deliveryTime}
+                                placeholder="配送時間"
+                                sheetTitle="選擇配送時間"
+                                allowClear
+                                onChange={(val) =>
+                                  setEditDraft((prev) => (prev ? { ...prev, deliveryTime: val } : prev))
                                 }
-                                className="w-full min-h-[44px] px-2.5 bg-[#F2F0E9]/60 border border-black/[0.08] rounded-xl text-xs font-semibold"
-                              >
-                                {trips.map((t) => (
-                                  <option key={t} value={t}>
-                                    {t}
-                                  </option>
-                                ))}
-                              </select>
+                                triggerClassName="w-full min-h-[44px] px-3 bg-[#F2F0E9]/60 border border-black/[0.08] rounded-xl text-xs font-semibold tabular-nums hover:border-[#CFCAC0] focus:border-morandi-blue outline-none transition-all"
+                              />
+
+                              <MorandiSelect
+                                value={editDraft.trip}
+                                sheetTitle="選擇車趟"
+                                menuMinWidth={160}
+                                onChange={(val) =>
+                                  setEditDraft((prev) => (prev ? { ...prev, trip: val } : prev))
+                                }
+                                options={trips.map((t) => ({ value: t, label: t }))}
+                                triggerClassName="w-full min-h-[44px] px-2.5 bg-[#F2F0E9]/60 border border-black/[0.08] rounded-xl text-xs font-semibold text-[#3E3C3A] hover:border-[#CFCAC0] focus:border-morandi-blue outline-none transition-all"
+                              />
                             </div>
 
                             <input

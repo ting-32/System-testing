@@ -20,6 +20,7 @@ import { useAuth } from '../context/AuthContext';
 import { OrderDispatchItem } from '../pages/OrderDispatchPage';
 import { Customer } from '../types';
 import { buttonTap } from './animations';
+import { MorandiSelect } from './ui/MorandiSelect';
 
 interface BatchCleanOrdersModalProps {
   isOpen: boolean;
@@ -468,20 +469,18 @@ export const BatchCleanOrdersModal: React.FC<BatchCleanOrdersModalProps> = ({
                 </div>
 
                 {/* 客戶下拉選單 */}
-                <select
+                <MorandiSelect
                   value={selectedCustomer}
-                  onChange={(e) => setSelectedCustomer(e.target.value)}
-                  className="w-full px-3.5 py-2.5 text-xs bg-white border border-morandi-oatmeal rounded-xl focus:border-morandi-blue focus:ring-2 focus:ring-morandi-blue/20 outline-none text-morandi-charcoal font-bold"
-                >
-                  <option value="ALL">全部客戶（不限特定對象）</option>
-                  {filteredCustomerOptions.length === 0 ? (
-                    <option disabled value="">查無符合「{customerSearchTerm}」的店家</option>
-                  ) : (
-                    filteredCustomerOptions.map(name => (
-                      <option key={name} value={name}>{name}</option>
-                    ))
-                  )}
-                </select>
+                  onChange={setSelectedCustomer}
+                  sheetTitle="選擇篩選店家"
+                  searchable={false}
+                  emptyText={customerSearchTerm ? `查無符合「${customerSearchTerm}」的店家` : '尚無店家資料'}
+                  options={[
+                    { value: 'ALL', label: '全部客戶（不限特定對象）' },
+                    ...filteredCustomerOptions.map(name => ({ value: name, label: name }))
+                  ]}
+                  triggerClassName="w-full h-10 px-3.5 text-xs bg-white border border-morandi-oatmeal rounded-xl hover:border-[#CFCAC0] focus:border-morandi-blue focus:ring-2 focus:ring-morandi-blue/20 outline-none text-morandi-charcoal font-bold transition-all"
+                />
                 {customerSearchTerm && filteredCustomerOptions.length > 0 && (
                   <p className="text-[11px] text-morandi-pebble mt-1 font-medium">
                     搜尋符合：共 {filteredCustomerOptions.length} 間店家

@@ -19,6 +19,7 @@ import { BriefingTemplateEditor } from './BriefingTemplateEditor';
 import { summarizeScheduleDays } from './RuleBuilder';
 import { getRoleLabel } from '../../utils/roles';
 import { showToast } from '../../utils/toast';
+import { MorandiTimePicker } from '../ui/MorandiTimePicker';
 
 export interface StaffOption {
   userId: string;
@@ -202,16 +203,17 @@ export const BriefingTab: React.FC<BriefingTabProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2.5">
-                  <input
-                    type="time"
-                    aria-label={`${meta.name}推播時間`}
+                  <MorandiTimePicker
+                    ariaLabel={`${meta.name}推播時間`}
+                    sheetTitle={`${meta.name}推播時間`}
                     value={effective.timeToNotify || meta.defaultTime}
-                    onChange={e => {
-                      const nextTime = normalizeTime(e.target.value);
+                    onChange={(val) => {
+                      const nextTime = normalizeTime(val);
                       if (!nextTime) return;
                       upsertBriefingPreset(kind, { timeToNotify: nextTime });
                     }}
-                    className="w-32 min-h-[42px] px-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-slate-900 tabular-nums outline-none focus:border-slate-400"
+                    className="w-32 shrink-0"
+                    triggerClassName="w-full min-h-[42px] px-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-slate-900 tabular-nums hover:border-[#CFCAC0] focus:border-morandi-blue focus:ring-2 focus:ring-morandi-blue/15 outline-none transition-all"
                   />
                   <span className="text-xs text-slate-500 truncate tabular-nums">
                     {scheduleSummary} · {getRecipientLabel(effective)}
@@ -530,14 +532,15 @@ export const BriefingTab: React.FC<BriefingTabProps> = ({
 
         <div>
           <label className="block text-xs font-medium text-slate-500 mb-1.5">推播時間</label>
-          <input
-            type="time"
+          <MorandiTimePicker
+            ariaLabel="推播時間"
+            sheetTitle="選擇推播時間"
             value={editingBriefing.timeToNotify || '06:00'}
-            onChange={e => {
-              const val = normalizeTime(e.target.value);
-              setEditingBriefing({ ...editingBriefing, timeToNotify: val });
+            onChange={(val) => {
+              const nextVal = normalizeTime(val);
+              setEditingBriefing({ ...editingBriefing, timeToNotify: nextVal });
             }}
-            className="w-full min-h-[44px] px-3 bg-slate-50 border border-slate-200 rounded-xl text-base font-bold text-slate-900 tabular-nums outline-none focus:border-slate-400"
+            triggerClassName="w-full min-h-[44px] px-3 bg-slate-50 border border-slate-200 rounded-xl text-base font-bold text-slate-900 tabular-nums hover:border-[#CFCAC0] focus:border-morandi-blue focus:ring-2 focus:ring-morandi-blue/15 outline-none transition-all"
           />
         </div>
       </section>
