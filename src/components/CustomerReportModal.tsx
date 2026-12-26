@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { showToast } from '../utils/toast';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Printer, Calendar, FileText, Building2, SlidersHorizontal } from 'lucide-react';
+import { X, Printer, Calendar, FileText, Building2, SlidersHorizontal, ArrowLeft } from 'lucide-react';
 import { Customer, Order, Product, OrderStatus } from '../types';
 import { 
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer,
@@ -40,10 +40,17 @@ export const CustomerReportModal: React.FC<CustomerReportModalProps> = ({
   const [activeTab, setActiveTab] = useState<'invoice' | 'analytics'>('invoice');
 
   const [activeDate, setActiveDate] = useState<string>('');
+  const [highlightedDate, setHighlightedDate] = useState<string | null>(null);
+  const [isSpotlightDimming, setIsSpotlightDimming] = useState(false);
+  const [focusedDate, setFocusedDate] = useState<string | null>(null);
   const [showPrintOptions, setShowPrintOptions] = useState(false);
   const [onlyOrderDays, setOnlyOrderDays] = useState(false);
   const [headerHeight, setHeaderHeight] = useState(64);
+  const [calendarBarHeight, setCalendarBarHeight] = useState(68);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
+  const calendarBarRef = useRef<HTMLDivElement>(null);
+  const spotlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dateDOMRefs = useRef(new Map<string, HTMLDivElement>());
   const isScrollingRef = useRef(false);
 
@@ -59,6 +66,34 @@ export const CustomerReportModal: React.FC<CustomerReportModalProps> = ({
     observer.observe(el);
     return () => observer.disconnect();
   }, [isOpen, showPrintOptions, reportType]);
+
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'invoice' || !calendarBarRef.current) return;
+    const el = calendarBarRef.current;
+    const update = () => setCalendarBarHeight(Math.ceil(el.getBoundingClientRect().height));
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [isOpen, activeTab, onlyOrderDays, reportType]);
+
+  // 切換報表區間或分頁時清除單日聚焦與高亮狀態
+  useEffect(() => {
+    setFocusedDate(null);
+    setHighlightedDate(null);
+    setIsSpotlightDimming(false);
+    if (spotlightTimerRef.current) {
+      clearTimeout(spotlightTimerRef.current);
+      spotlightTimerRef.current = null;
+    }
+  }, [reportMonth, reportYear, reportType, activeTab, customerName]);
+
+  useEffect(() => {
+    return () => {
+      if (spotlightTimerRef.current) clearTimeout(spotlightTimerRef.current);
+    };
+  }, []);
 
   const reportOrders = useMemo(() => {
     return orders.filter(o => 
@@ -110,27 +145,54 @@ export const CustomerReportModal: React.FC<CustomerReportModalProps> = ({
     }
   }, [reportType, reportMonth, ordersByDate]);
 
+  const triggerSpotlight = (dateStr: string) => {
+    setHighlightedDate(dateStr);
+    setIsSpotlightDimming(true);
+    if (spotlightTimerRef.current) clearTimeout(spotlightTimerRef.current);
+    // 2.5 秒後將其他日期淡回正常透明度，保留目標日期的莫蘭迪藍左側提示條
+    spotlightTimerRef.current = setTimeout(() => {
+      setIsSpotlightDimming(false);
+    }, 2500);
+  };
+
   const scrollToDate = (dateStr: string) => {
     setActiveDate(dateStr);
-    isScrollingRef.current = true;
-    
-    const element = dateDOMRefs.current.get(dateStr);
-    if (element) {
-      element.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
 
     const btn = document.getElementById(`cal-btn-${dateStr}`);
     if (btn) {
-        btn.scrollIntoView({ inline: 'center', behavior: 'smooth', block: 'nearest' });
+      btn.scrollIntoView({ inline: 'center', behavior: 'smooth', block: 'nearest' });
+    }
+
+    // 若目前正處於「單日聚焦」模式
+    if (focusedDate) {
+      if (focusedDate === dateStr) {
+        setFocusedDate(null);
+        triggerSpotlight(dateStr);
+        return;
+      }
+      if (ordersByDate[dateStr]) {
+        setFocusedDate(dateStr);
+        setHighlightedDate(dateStr);
+        setIsSpotlightDimming(false);
+        return;
+      }
+      setFocusedDate(null);
+    }
+
+    isScrollingRef.current = true;
+    const element = dateDOMRefs.current.get(dateStr);
+    if (element) {
+      element.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      triggerSpotlight(dateStr);
     }
 
     setTimeout(() => {
       isScrollingRef.current = false;
-    }, 800); 
+    }, 800);
   };
 
   useEffect(() => {
-    if (activeTab !== 'invoice' || Object.keys(ordersByDate).length === 0) return;
+    if (activeTab !== 'invoice' || focusedDate || Object.keys(ordersByDate).length === 0) return;
 
     const observer = new IntersectionObserver(
       (entries) => {
@@ -138,29 +200,29 @@ export const CustomerReportModal: React.FC<CustomerReportModalProps> = ({
           if (entry.isIntersecting && !isScrollingRef.current) {
             const dateStr = entry.target.id.replace('date-', '');
             setActiveDate(dateStr);
-            
+
             const btn = document.getElementById(`cal-btn-${dateStr}`);
             if (btn) {
-               btn.scrollIntoView({ inline: 'center', behavior: 'smooth', block: 'nearest' });
+              btn.scrollIntoView({ inline: 'center', behavior: 'smooth', block: 'nearest' });
             }
           }
         });
       },
-      { 
-        root: null,
-        rootMargin: '-20% 0px -70% 0px', 
-        threshold: 0 
+      {
+        root: scrollContainerRef.current,
+        rootMargin: '-25% 0px -65% 0px',
+        threshold: 0
       }
     );
 
     dateDOMRefs.current.forEach((el) => {
-        if (el) observer.observe(el);
+      if (el) observer.observe(el);
     });
 
     return () => {
       observer.disconnect();
     };
-  }, [reportOrders, activeTab, ordersByDate]);
+  }, [reportOrders, activeTab, ordersByDate, focusedDate]);
 
   const aggregatedItems = useMemo(() => {
     const itemMap = new Map<string, any>();
@@ -465,6 +527,7 @@ export const CustomerReportModal: React.FC<CustomerReportModalProps> = ({
   return (
     <AnimatePresence>
       <motion.div 
+        ref={scrollContainerRef}
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
@@ -855,8 +918,9 @@ export const CustomerReportModal: React.FC<CustomerReportModalProps> = ({
                    
                    {/* Mini Calendar Header - 動態對齊上方 Header 高度並壓在 z-20，避免穿幫重疊 */}
                    <div
+                     ref={calendarBarRef}
                      style={{ top: headerHeight }}
-                     className="sticky z-20 bg-white/95 backdrop-blur-md border-y border-[#EAE6DD] py-2 sm:py-2.5 mb-5 sm:mb-8 overflow-x-auto snap-x print:hidden -mx-4 sm:-mx-8 px-4 sm:px-8 shadow-[0_2px_8px_-4px_rgba(62,60,58,0.08)] [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
+                     className="sticky z-20 bg-white/95 backdrop-blur-md border-y border-[#EAE6DD] py-2 sm:py-2.5 mb-4 sm:mb-6 overflow-x-auto snap-x print:hidden -mx-4 sm:-mx-8 px-4 sm:px-8 shadow-[0_2px_8px_-4px_rgba(62,60,58,0.08)] [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
                    >
                      <div className="flex gap-1.5 sm:gap-2 min-w-max">
                        {(onlyOrderDays && reportType === 'month'
@@ -865,7 +929,7 @@ export const CustomerReportModal: React.FC<CustomerReportModalProps> = ({
                        ).map((day) => {
                          const dateStr = day.dateString;
                          const hasOrder = !!ordersByDate[dateStr];
-                         const isActive = activeDate === dateStr;
+                         const isActive = (focusedDate || activeDate) === dateStr;
 
                          return (
                            <button
@@ -908,9 +972,37 @@ export const CustomerReportModal: React.FC<CustomerReportModalProps> = ({
                      </div>
                    </div>
 
+                   {/* 單日聚焦狀態提示條 (方案 B 輕量版) */}
+                   {focusedDate && ordersByDate[focusedDate] && (
+                     <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-[#EEF2F5] border border-morandi-blue/25 flex items-center justify-between gap-2 print:hidden">
+                       <span className="text-xs font-bold text-morandi-blue tabular-nums truncate">
+                         僅顯示 {focusedDate.replace(/-/g, '/')}（共 {ordersByDate[focusedDate].length} 筆）
+                       </span>
+                       <button
+                         type="button"
+                         onClick={() => {
+                           const prev = focusedDate;
+                           setFocusedDate(null);
+                           setTimeout(() => {
+                             const el = dateDOMRefs.current.get(prev);
+                             if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                             triggerSpotlight(prev);
+                           }, 50);
+                         }}
+                         className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-white border border-morandi-blue/25 text-xs font-bold text-morandi-blue hover:bg-morandi-blue hover:text-white transition-colors whitespace-nowrap shrink-0"
+                       >
+                         <ArrowLeft className="w-3.5 h-3.5" />
+                         顯示全部
+                       </button>
+                     </div>
+                   )}
+
                    {/* Waterfall List */}
-                   <div className="space-y-8 sm:space-y-12 print:space-y-8">
-                     {Object.entries(ordersByDate).sort(([a], [b]) => a.localeCompare(b)).map(([dateStr, orders]) => {
+                   <div className="space-y-6 sm:space-y-10 print:space-y-8">
+                     {Object.entries(ordersByDate)
+                       .sort(([a], [b]) => a.localeCompare(b))
+                       .filter(([dateStr]) => !focusedDate || dateStr === focusedDate)
+                       .map(([dateStr, orders]) => {
                        const dayOrders = orders as any[];
                        const dayTotal = dayOrders.reduce((sum, order) => {
                          return sum + order.items.reduce((itemSum, item) => {
@@ -921,25 +1013,74 @@ export const CustomerReportModal: React.FC<CustomerReportModalProps> = ({
                          }, 0);
                        }, 0);
 
+                       const isHighlighted = !focusedDate && highlightedDate === dateStr;
+                       const isDimmed = !focusedDate && isSpotlightDimming && !!highlightedDate && highlightedDate !== dateStr;
+                       const isFocused = focusedDate === dateStr;
+
                        return (
                          <div 
                            key={dateStr}
                            id={`date-${dateStr}`}
                            ref={(el) => { if (el) dateDOMRefs.current.set(dateStr, el); }}
-                           style={{ scrollMarginTop: headerHeight + 76 }}
-                           className="relative"
+                           style={{ scrollMarginTop: headerHeight + calendarBarHeight + 12 }}
+                           className={`relative rounded-2xl transition-all duration-300 print:p-0 print:border-0 print:bg-transparent print:opacity-100 ${
+                             isHighlighted
+                               ? 'bg-[#EEF2F5]/45 border border-morandi-blue/35 border-l-[3px] border-l-morandi-blue p-2.5 sm:p-4 shadow-[0_6px_20px_-8px_rgba(93,117,134,0.28)]'
+                               : isDimmed
+                               ? 'opacity-50 p-1 sm:p-0'
+                               : 'opacity-100'
+                           }`}
                          >
                            {/* Date Header */}
-                           <div className="flex items-center justify-between gap-2 bg-[#FAF9F6] sm:bg-transparent px-3 py-2 sm:px-0 sm:py-0 rounded-xl sm:rounded-none border border-[#EAE6DD] sm:border-0 sm:border-b-2 sm:border-morandi-charcoal sm:pb-2 mb-3 sm:mb-4">
-                             <h4 className="text-base sm:text-2xl font-black text-morandi-charcoal tabular-nums">
-                               {dateStr.replace(/-/g, '/')}
-                             </h4>
-                             <span className="text-xs sm:text-sm font-bold text-morandi-pebble whitespace-nowrap tabular-nums">
-                               單日總計：
-                               <span className="text-sm sm:text-lg font-black text-morandi-charcoal ml-0.5">
-                                 ${dayTotal.toLocaleString()}
+                           <div
+                             className={`flex items-center justify-between gap-2 px-3 py-2 sm:px-0 sm:py-0 rounded-xl sm:rounded-none mb-3 sm:mb-4 transition-colors print:bg-transparent print:border-0 print:border-b-2 print:border-morandi-charcoal print:px-0 print:pb-2 ${
+                               isHighlighted
+                                 ? 'bg-white border border-morandi-blue/25 sm:border-0 sm:border-b-2 sm:border-morandi-blue sm:pb-2'
+                                 : 'bg-[#FAF9F6] sm:bg-transparent border border-[#EAE6DD] sm:border-0 sm:border-b-2 sm:border-morandi-charcoal sm:pb-2'
+                             }`}
+                           >
+                             <div className="flex items-center gap-2 min-w-0">
+                               <h4
+                                 className={`text-base sm:text-2xl font-black tabular-nums ${
+                                   isHighlighted ? 'text-morandi-blue' : 'text-morandi-charcoal'
+                                 }`}
+                               >
+                                 {dateStr.replace(/-/g, '/')}
+                               </h4>
+                               {isHighlighted && (
+                                 <span className="text-[10px] font-bold text-morandi-blue border-b border-morandi-blue/40 leading-tight whitespace-nowrap print:hidden">
+                                   目前查看
+                                 </span>
+                               )}
+                             </div>
+                             <div className="flex items-center gap-2 shrink-0">
+                               <span className="text-xs sm:text-sm font-bold text-morandi-pebble whitespace-nowrap tabular-nums">
+                                 <span className="hidden sm:inline print:inline">單日總計：</span>
+                                 <span className={`text-sm sm:text-lg font-black ml-0.5 ${isHighlighted ? 'text-morandi-blue' : 'text-morandi-charcoal'}`}>
+                                   ${dayTotal.toLocaleString()}
+                                 </span>
                                </span>
-                             </span>
+                               <button
+                                 type="button"
+                                 onClick={() => {
+                                   if (isFocused) {
+                                     setFocusedDate(null);
+                                   } else {
+                                     setFocusedDate(dateStr);
+                                     setActiveDate(dateStr);
+                                     setHighlightedDate(dateStr);
+                                     setIsSpotlightDimming(false);
+                                   }
+                                 }}
+                                 className={`h-7 px-2 rounded-lg text-[11px] font-bold border transition-colors whitespace-nowrap print:hidden ${
+                                   isFocused
+                                     ? 'bg-morandi-blue border-morandi-blue text-white'
+                                     : 'bg-white border-[#E4E0D8] text-morandi-pebble hover:text-morandi-blue hover:border-morandi-blue/40'
+                                 }`}
+                               >
+                                 {isFocused ? '顯示全部' : '只看這天'}
+                               </button>
+                             </div>
                            </div>
                            
                            {/* Orders in this day */}
