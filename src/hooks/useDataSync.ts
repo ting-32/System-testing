@@ -1,6 +1,5 @@
 import { useState, useEffect, useCallback, useRef, MutableRefObject } from 'react';
 import localforage from 'localforage';
-import { debounce } from 'lodash';
 import { Customer, Product, Order, OrderStatus, ToastType } from '../types';
 import { APP_VERSION } from '../constants';
 import { getResolvedGasUrl, setResolvedGasUrl, setAuthToken } from '../utils/authStorage';
@@ -18,15 +17,33 @@ localforage.config({
 
 let globalSyncController: AbortController | null = null;
 
-const debounceCust = debounce(async (data: any) => {
+function createDebounced<T extends (...args: any[]) => any>(fn: T, wait: number) {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const wrapped = (...args: Parameters<T>) => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      fn(...args);
+    }, wait);
+  };
+  wrapped.cancel = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+  return wrapped;
+}
+
+const debounceCust = createDebounced(async (data: any) => {
   try { await localforage.setItem('nm_cache_customers', data); } catch (e) { console.error(e); }
 }, 800);
 
-const debounceProd = debounce(async (data: any) => {
+const debounceProd = createDebounced(async (data: any) => {
   try { await localforage.setItem('nm_cache_products', data); } catch (e) { console.error(e); }
 }, 800);
 
-const debounceOrd = debounce(async (data: any, onPersisted?: () => void) => {
+const debounceOrd = createDebounced(async (data: any, onPersisted?: () => void) => {
   try {
     await localforage.setItem('nm_cache_orders', data);
     if (onPersisted) onPersisted();
@@ -35,7 +52,7 @@ const debounceOrd = debounce(async (data: any, onPersisted?: () => void) => {
   }
 }, 800);
 
-const debounceTrips = debounce(async (data: any) => {
+const debounceTrips = createDebounced(async (data: any) => {
   try { await localforage.setItem('availableTrips', data); } catch (e) { console.error(e); }
 }, 800);
 
@@ -324,76 +341,13 @@ export const useDataSync = (addToast: (msg: string, type: ToastType) => void, is
         const mappedCustomers: Customer[] = DataMapper.mapCustomers(result.customers || []);
         const mappedProducts: Product[] = DataMapper.mapProducts(result.products || []);
         
-        const rawOrders = result.orders || []; 
-        const orderMap: { [key: string]: Order } = {}; 
-        rawOrders.forEach((o: any) => { 
-          // 支援人工在試算表輸入時沒有給 ID 的狀況，使用複合鍵當作暫時 ID 分群
-          const fallbackId = `MIGRATED-${o.客戶名 || o.customerName}-${o.配送日期 || o.deliveryDate}-${o.配送時間 || o.deliveryTime || ''}`.trim();
-          let rawId = o.訂單ID || o.id;
-          if (rawId && typeof rawId === 'string' && rawId.trim() === '') rawId = null;
-          const oid = String(rawId || fallbackId); 
-          if (!orderMap[oid]) { 
-            let rawDate = o.配送日期 || o.deliveryDate; 
-            if (typeof rawDate === 'string') {
-               rawDate = rawDate.replace(/\//g, '-').replace(/-0?/g, '-').replace(/-(\d)(?!\d)/g, '-0$1');
-            }
-            const normalizedDate = normalizeDate(rawDate); 
-            const customerName = o.客戶名 || o.customerName || '未知客戶';
-            let deliveryTime = String(o.配送時間 || o.deliveryTime || '').trim();
-            let trip = String(o.趟次 || o.trip || '').trim();
-            let isTimeAutoFilled = o.isTimeAutoFilled === true || o.自動補齊時間 === true || String(o.isTimeAutoFilled).toLowerCase() === 'true';
-            let isTripAutoFilled = o.isTripAutoFilled === true || o.自動補齊趟數 === true || String(o.isTripAutoFilled).toLowerCase() === 'true';
-
-            // 雙重防護：如果外部來源 (如 LINE) 無配送時間或趟數，自動從店家預設帶入
-            const matchedCust = mappedCustomers.find(c => c.name === customerName);
-            if (!deliveryTime && matchedCust && matchedCust.deliveryTime && matchedCust.deliveryTime.trim() !== '') {
-              deliveryTime = matchedCust.deliveryTime.trim();
-              isTimeAutoFilled = true;
-            }
-            if (!trip && matchedCust && matchedCust.defaultTrip && matchedCust.defaultTrip.trim() !== '') {
-              trip = matchedCust.defaultTrip.trim();
-              isTripAutoFilled = true;
-            }
-
-            orderMap[oid] = { 
-              id: oid, 
-              createdAt: o.建立時間 || o.createdAt, 
-              customerName, 
-              deliveryDate: normalizedDate, 
-              deliveryTime, 
-              items: [], 
-              note: o.備註 || o.note || '', 
-              status: (o.狀態 || o.status as OrderStatus) || OrderStatus.PENDING, 
-              source: o.資料來源 || o.source || (String(oid).startsWith('AUTO-') ? '🤖 自動建單' : ''),
-              deliveryMethod: o.配送方式 || o.deliveryMethod || (matchedCust?.deliveryMethod || ''),
-              trip,
-              sortOrder: (() => {
-                const rawSort = o.SortOrder ?? o.sortOrder ?? o.排序順序;
-                if (rawSort === undefined || rawSort === null || String(rawSort).trim() === '') return undefined;
-                const parsed = Number(rawSort);
-                return Number.isFinite(parsed) ? parsed : undefined;
-              })(),
-              isTimeAutoFilled,
-              isTripAutoFilled,
-              assignedTo: String(o.assigned_to || o.assignedTo || o.指派人員ID || '').trim(),
-              assignedName: String(o.assigned_name || o.assignedName || o.指派人員姓名 || '').trim(),
-              lastUpdated: safeNumber(o.lastUpdated, 0, `Order ${oid} lastUpdated`),
-              syncStatus: 'synced' 
-            }; 
-          } 
-          const prodName = o.品項 || o.productName; 
-          
-          // Try to map using delta mapping products, fallback to global products context...
-          let prod = mappedProducts.find(p => p.name === prodName);
-          if (!prod) {
-             const currentProducts = latestDataRef.current.products || [];
-             prod = currentProducts.find(p => p.name === prodName);
-          }
-           
-          orderMap[oid].items.push({ productId: prod ? prod.id : prodName, quantity: safeNumber(o.數量 || o.quantity, 0, `Order ${oid} item ${prodName} quantity`), unit: o.unit || prod?.unit || '斤' }); 
-        }); 
-        
-        const newOrders = Object.values(orderMap);
+        const newOrders: Order[] = DataMapper.mapOrders(
+          result.orders || [],
+          mappedCustomers,
+          mappedProducts,
+          latestDataRef.current.products || [],
+          { preserveDeleted: true }
+        );
         const fetchedTrips = result.trips || [];
         
         // === 將通知中心的設定存更新至 Store ===

@@ -336,8 +336,8 @@ export const PermissionSettingsModal: React.FC<PermissionSettingsModalProps> = (
       notify('請完整填寫帳號、姓名與初始密碼', 'error');
       return;
     }
-    if (newUserData.password.length < 4) {
-      notify('初始密碼長度至少需 4 碼', 'error');
+    if (newUserData.password.length < 8) {
+      notify('初始密碼長度至少需 8 碼', 'error');
       return;
     }
 
@@ -405,8 +405,8 @@ export const PermissionSettingsModal: React.FC<PermissionSettingsModalProps> = (
 
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!resetPwdUser || !newPasswordInput || newPasswordInput.length < 4) {
-      notify('新密碼長度請至少輸入 4 碼', 'error');
+    if (!resetPwdUser || !newPasswordInput || newPasswordInput.length < 8) {
+      notify('新密碼長度請至少輸入 8 碼', 'error');
       return;
     }
 
@@ -1095,8 +1095,8 @@ export const PermissionSettingsModal: React.FC<PermissionSettingsModalProps> = (
                     <input
                       type="password"
                       required
-                      minLength={4}
-                      placeholder="至少 4 碼"
+                      minLength={8}
+                      placeholder="至少 8 碼"
                       value={newUserData.password}
                       onChange={(e) => setNewUserData({ ...newUserData, password: e.target.value })}
                       className="w-full p-2.5 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-indigo-500/20"
@@ -1191,8 +1191,8 @@ export const PermissionSettingsModal: React.FC<PermissionSettingsModalProps> = (
                     <input
                       type="password"
                       required
-                      minLength={4}
-                      placeholder="請輸入至少 4 碼新密碼"
+                      minLength={8}
+                      placeholder="請輸入至少 8 碼新密碼"
                       value={newPasswordInput}
                       onChange={(e) => setNewPasswordInput(e.target.value)}
                       className="w-full p-2.5 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-indigo-500/20"

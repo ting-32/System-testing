@@ -1,10 +1,89 @@
 import { Customer, Order, Product, OrderStatus, NotificationLog, LogStatus, SystemLog } from '../../types';
 import { safeJsonArray, normalizeDate, safeNumber } from '../../utils';
 
+export type RawRecord = Record<string, unknown>;
+
+export interface MapOrdersOptions {
+  /** Preserve `DELETED` status as-is so delta sync can remove deleted orders from local cache. */
+  preserveDeleted?: boolean;
+}
+
+function isRecord(value: unknown): value is RawRecord {
+  return typeof value === 'object' && value !== null;
+}
+
+function pickValue(record: RawRecord, keys: readonly string[]): unknown {
+  for (const key of keys) {
+    if (key in record && record[key] !== undefined && record[key] !== null) {
+      return record[key];
+    }
+  }
+  return undefined;
+}
+
+function pickString(record: RawRecord, keys: readonly string[], fallback = ''): string {
+  for (const key of keys) {
+    const val = record[key];
+    if (val !== undefined && val !== null) {
+      const str = String(val).trim();
+      if (str !== '') return str;
+    }
+  }
+  return fallback;
+}
+
+function pickCleanLine(record: RawRecord, keys: readonly string[], fallback = ''): string {
+  return pickString(record, keys, fallback).replace(/[\r\n]/g, '');
+}
+
+function pickBoolean(record: RawRecord, keys: readonly string[]): boolean {
+  for (const key of keys) {
+    const val = record[key];
+    if (val === true) return true;
+    if (typeof val === 'string' && val.trim().toLowerCase() === 'true') return true;
+  }
+  return false;
+}
+
+function pickOptionalNumber(record: RawRecord, keys: readonly string[]): number | undefined {
+  for (const key of keys) {
+    const val = record[key];
+    if (val === undefined || val === null) continue;
+    const str = String(val).trim();
+    if (str === '') continue;
+    const parsed = Number(str);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+function normalizeRawDateInput(rawDate: unknown): string {
+  if (typeof rawDate === 'string') {
+    const cleaned = rawDate
+      .replace(/\//g, '-')
+      .replace(/-0?/g, '-')
+      .replace(/-(\d)(?!\d)/g, '-0$1');
+    return normalizeDate(cleaned);
+  }
+  return normalizeDate(rawDate as string | Date | undefined);
+}
+
+function normalizeOrderStatus(rawStatus: unknown, preserveDeleted: boolean): OrderStatus {
+  const statusRaw = String(rawStatus ?? '').trim().toUpperCase();
+  if (statusRaw === 'DELETED') {
+    return preserveDeleted ? ('DELETED' as unknown as OrderStatus) : OrderStatus.CANCELLED;
+  }
+  if (statusRaw === 'SHIPPED' || statusRaw === '已出貨') return OrderStatus.SHIPPED;
+  if (statusRaw === 'PAID' || statusRaw === '已收款') return OrderStatus.PAID;
+  if (statusRaw === 'PAID_UNSHIPPED' || statusRaw === '已收款未出貨') return OrderStatus.PAID_UNSHIPPED;
+  if (statusRaw === 'CANCELLED' || statusRaw === '已取消' || statusRaw === '取消') return OrderStatus.CANCELLED;
+  return OrderStatus.PENDING;
+}
+
 export class DataMapper {
-  private static extractArray(input: any): any[] {
+  private static extractArray(input: unknown): unknown[] {
     if (Array.isArray(input)) return input;
-    if (input && typeof input === 'object') {
+    if (isRecord(input)) {
       if (Array.isArray(input.logs)) return input.logs;
       if (Array.isArray(input.data)) return input.data;
       if (Array.isArray(input.items)) return input.items;
@@ -13,7 +92,7 @@ export class DataMapper {
     return [];
   }
 
-  private static parseTaipeiTimestamp(rawTimestamp: any, rawTimestampStr: any): { ts: number; normalizedStr: string } {
+  private static parseTaipeiTimestamp(rawTimestamp: unknown, rawTimestampStr: unknown): { ts: number; normalizedStr: string } {
     const formatTaipei = (ms: number): string => {
       try {
         const parts = new Intl.DateTimeFormat('en-CA', {
@@ -76,25 +155,27 @@ export class DataMapper {
     return (hash >>> 0).toString(36);
   }
 
-  static mapSystemLogs(rawLogs: any): SystemLog[] {
+  static mapSystemLogs(rawLogs: unknown): SystemLog[] {
     const list = this.extractArray(rawLogs);
     const seenCounts = new Map<string, number>();
 
-    return list.map((log: any, idx: number) => {
-      if (!log || typeof log !== 'object') {
+    return list.map((log, idx) => {
+      if (!isRecord(log)) {
         return {
           id: `invalid_${idx}`,
           timestampStr: '',
           timestamp: 0,
           actionType: 'UNKNOWN',
           target: '',
-          details: String(log || '')
+          details: String(log || ''),
         };
       }
       const { ts, normalizedStr } = this.parseTaipeiTimestamp(log.timestamp, log.timestampStr);
-      const actionType = String(log.actionType || 'UNKNOWN');
-      const target = String(log.target || '');
-      const details = typeof log.details === 'object' ? JSON.stringify(log.details) : String(log.details || '');
+      const actionType = pickString(log, ['actionType'], 'UNKNOWN');
+      const target = pickString(log, ['target']);
+      const details = isRecord(log.details) || Array.isArray(log.details)
+        ? JSON.stringify(log.details)
+        : String(log.details || '');
 
       const sigBase = `${ts || normalizedStr || 'na'}_${actionType}_${this.hashString(`${target}|${details}`)}`;
       const count = (seenCounts.get(sigBase) || 0) + 1;
@@ -106,15 +187,15 @@ export class DataMapper {
         timestamp: ts,
         actionType,
         target,
-        details
+        details,
       };
     });
   }
 
-  static mapNotificationLogs(rawLogs: any): NotificationLog[] {
+  static mapNotificationLogs(rawLogs: unknown): NotificationLog[] {
     const list = this.extractArray(rawLogs);
-    return list.map((log: any, idx: number) => {
-      if (!log || typeof log !== 'object') {
+    return list.map((log, idx) => {
+      if (!isRecord(log)) {
         return {
           id: `invalid_${idx}`,
           timestamp: Date.now(),
@@ -122,16 +203,20 @@ export class DataMapper {
           ruleId: '',
           ruleName: '',
           status: 'ERROR' as LogStatus,
-          details: {}
+          details: {},
         };
       }
-      let parsedDetails = {};
+      let parsedDetails: Record<string, unknown> = {};
       try {
-        parsedDetails = typeof log.details === 'string' ? JSON.parse(log.details) : (log.details || {});
-      } catch (e) {
+        if (typeof log.details === 'string') {
+          parsedDetails = JSON.parse(log.details);
+        } else if (isRecord(log.details)) {
+          parsedDetails = log.details;
+        }
+      } catch {
         console.warn('Failed to parse log details:', log.details);
       }
-      
+
       let ts = Date.now();
       if (log.timestamp) {
         const d = new Date(String(log.timestamp).replace(/-/g, '/'));
@@ -139,140 +224,184 @@ export class DataMapper {
       }
 
       return {
-        id: `${ts}_${log.ruleId || 'norule'}_${idx}`,
+        id: `${ts}_${pickString(log, ['ruleId'], 'norule')}_${idx}`,
         timestamp: ts,
-        triggerSource: log.source || 'UNKNOWN',
-        ruleId: String(log.ruleId || ''),
-        ruleName: String(log.ruleName || ''),
-        status: (log.status as LogStatus) || 'ERROR',
-        details: parsedDetails
+        triggerSource: pickString(log, ['source'], 'UNKNOWN'),
+        ruleId: pickString(log, ['ruleId']),
+        ruleName: pickString(log, ['ruleName']),
+        status: (pickString(log, ['status'], 'ERROR') as LogStatus),
+        details: parsedDetails,
       };
     });
   }
 
-  private static isValidRawCustomer(raw: any): boolean {
-    if (!raw) return false;
-    
-    const id = String(raw.ID || raw.id || '').trim();
-    const name = String(raw.客戶名稱 || raw.name || '').trim();
-    
-    // 必須同時具有 ID 與 名稱，才是有意義的店家資料
+  private static isValidRawCustomer(raw: unknown): raw is RawRecord {
+    if (!isRecord(raw)) return false;
+
+    const id = pickString(raw, ['ID', 'id']);
+    const name = pickString(raw, ['客戶名稱', 'name']);
+
     if (id === '' || name === '') {
-      // 技巧：在開發環境印出被過濾掉的幽靈資料，日後 Debug 找雲端傳了什麼垃圾過來時極度好用
       if (typeof process !== 'undefined' && process.env.NODE_ENV !== 'production') {
         console.warn('⚠️ 發現並攔截 Google Sheets 的幽靈空列:', raw);
       }
       return false;
     }
-    
+
     return true;
   }
 
-  static mapCustomers(rawCustomers: any): Customer[] {
+  static mapCustomers(rawCustomers: unknown): Customer[] {
     const list = this.extractArray(rawCustomers);
     return list
-      .filter(this.isValidRawCustomer)
-      .map((c: any) => {
-        const priceListKey = Object.keys(c || {}).find(k => k.includes('價目表') || k.includes('Price') || k.includes('priceList')) || '價目表JSON'; 
-        return { 
-        id: String(c.ID || c.id || ''), 
-        name: String(c.客戶名稱 || c.name || '').trim().replace(/[\r\n]/g, ''), 
-        phone: c.電話 || c.phone || '', 
-        address: c.地址 || c.address || '',
-        coordinates: c.座標位置 || c.coordinates || c.GoogleMap網址 || c.googleMapUrl || '',
-        deliveryTime: c.配送時間 || c.deliveryTime || '', 
-        deliveryMethod: c.配送方式 || c.deliveryMethod || '', 
-        defaultTrip: c.預設趟數 || c.defaultTrip || '',
-        paymentTerm: c.付款週期 || c.paymentTerm || 'daily', 
-        defaultItems: safeJsonArray(c.預設品項JSON || c.預設品項 || c.defaultItems), 
-        priceList: safeJsonArray(c[priceListKey] || c.priceList).map((pl: any) => ({ productId: pl.productId, price: safeNumber(pl.price, 0, `Customer ${c.name} priceList.price`), unit: pl.unit || '斤' })), 
-        offDays: safeJsonArray(c.公休日週期JSON || c.公休日週期 || c.offDays), 
-        holidayDates: safeJsonArray(c.特定公休日JSON || c.特定公休日 || c.holidayDates).map((d: any) => normalizeDate(d)),
-        autoOrderEnabled: c.autoOrderEnabled === true || String(c.autoOrderEnabled).trim().toLowerCase() === 'true' || String(c.自動建單開關).trim().toLowerCase() === 'true' || c.自動建單開關 === true,
-        isWatchlist: c.isWatchlist === true || String(c.isWatchlist).trim().toLowerCase() === 'true' || String(c.易漏盯哨).trim().toLowerCase() === 'true' || c.易漏盯哨 === true,
-        isPaused: c.isPaused === true || String(c.isPaused).trim().toLowerCase() === 'true' || String(c.暫停供貨).trim().toLowerCase() === 'true' || c.暫停供貨 === true,
-        isArchived: c.isArchived === true || String(c.isArchived).trim().toLowerCase() === 'true' || String(c.封存).trim().toLowerCase() === 'true' || c.封存 === true,
-        lastUpdated: safeNumber(c.lastUpdated, 0, `Customer ${c.name} lastUpdated`)
-      };
-    });
+      .filter((item): item is RawRecord => this.isValidRawCustomer(item))
+      .map(c => {
+        const name = pickCleanLine(c, ['客戶名稱', 'name']);
+        const priceListKey =
+          Object.keys(c).find(k => k.includes('價目表') || k.includes('Price') || k.includes('priceList')) || '價目表JSON';
+
+        return {
+          id: pickString(c, ['ID', 'id']),
+          name,
+          phone: pickString(c, ['電話', 'phone']),
+          address: pickString(c, ['地址', 'address']),
+          coordinates: pickString(c, ['座標位置', 'coordinates', 'GoogleMap網址', 'googleMapUrl']),
+          deliveryTime: pickString(c, ['配送時間', 'deliveryTime', 'DeliveryTime']),
+          deliveryMethod: pickString(c, ['配送方式', 'deliveryMethod', 'DeliveryMethod']),
+          defaultTrip: pickString(c, ['預設趟數', 'defaultTrip']),
+          paymentTerm: pickString(c, ['付款週期', 'paymentTerm'], 'daily'),
+          defaultItems: safeJsonArray(pickValue(c, ['預設品項JSON', '預設品項', 'defaultItems'])),
+          priceList: safeJsonArray(c[priceListKey] ?? c.priceList).map((pl: unknown) => {
+            const row = isRecord(pl) ? pl : {};
+            return {
+              productId: pickString(row, ['productId']),
+              price: safeNumber(row.price, 0, `Customer ${name} priceList.price`),
+              unit: pickString(row, ['unit'], '斤'),
+            };
+          }),
+          offDays: safeJsonArray(pickValue(c, ['公休日週期JSON', '公休日週期', 'offDays'])),
+          holidayDates: safeJsonArray(pickValue(c, ['特定公休日JSON', '特定公休日', 'holidayDates'])).map((d: unknown) =>
+            normalizeDate(d as string | Date | undefined)
+          ),
+          autoOrderEnabled: pickBoolean(c, ['autoOrderEnabled', '自動建單開關']),
+          isWatchlist: pickBoolean(c, ['isWatchlist', '易漏盯哨']),
+          isPaused: pickBoolean(c, ['isPaused', '暫停供貨']),
+          isArchived: pickBoolean(c, ['isArchived', '封存']),
+          lastUpdated: safeNumber(pickValue(c, ['lastUpdated', 'LastUpdated']), 0, `Customer ${name} lastUpdated`),
+        };
+      });
   }
 
-  static mapProducts(rawProducts: any): Product[] {
+  static mapProducts(rawProducts: unknown): Product[] {
     const list = this.extractArray(rawProducts);
-    return list.map((p: any) => ({ 
-      id: String(p.ID || p.id), 
-      name: String(p.品項 || p.name || '').trim().replace(/[\r\n]/g, ''), 
-      unit: p.單位 || p.unit, 
-      price: safeNumber(p.單價 || p.price, 0, `Product ${p.name} price`), 
-      category: p.分類 || p.category || 'other',
-      lastUpdated: safeNumber(p.lastUpdated, 0, `Product ${p.name} lastUpdated`)
-    }));
+    return list
+      .filter(isRecord)
+      .map(p => {
+        const name = pickCleanLine(p, ['品項', 'name']);
+        return {
+          id: pickString(p, ['ID', 'id']),
+          name,
+          unit: pickString(p, ['單位', 'unit']),
+          price: safeNumber(pickValue(p, ['單價', 'price']), 0, `Product ${name} price`),
+          category: pickString(p, ['分類', 'category'], 'other'),
+          lastUpdated: safeNumber(pickValue(p, ['lastUpdated', 'LastUpdated']), 0, `Product ${name} lastUpdated`),
+        };
+      });
   }
 
-  static mapOrders(rawOrders: any, customers?: Customer[]): Order[] {
+  static mapOrders(
+    rawOrders: unknown,
+    customers?: Customer[],
+    products?: Product[],
+    fallbackProducts?: Product[],
+    options?: MapOrdersOptions
+  ): Order[] {
     const list = this.extractArray(rawOrders);
-    const orderMap: { [key: string]: Order } = {}; 
-    list.forEach((o: any) => { 
-      let oid = o.訂單ID || o.id; 
-      if (!oid || String(oid).trim() === '') {
-        const custName = String(o.客戶名 || o.customerName || '未知客戶').trim().replace(/[\r\n]/g, '');
-        const date = o.配送日期 || o.deliveryDate || 'nodate';
-        const time = o.配送時間 || o.deliveryTime || 'notime';
-        oid = `fallback_${custName}_${date}_${time}`;
-      } else {
-        oid = String(oid);
+    const preserveDeleted = options?.preserveDeleted === true;
+    const customerByName = new Map<string, Customer>();
+    if (customers) {
+      for (const c of customers) customerByName.set(c.name, c);
+    }
+
+    const findProduct = (name: string, id: string): Product | undefined => {
+      if (products) {
+        const match = products.find(p => (name && p.name === name) || (id && p.id === id));
+        if (match) return match;
       }
+      if (fallbackProducts) {
+        return fallbackProducts.find(p => (name && p.name === name) || (id && p.id === id));
+      }
+      return undefined;
+    };
 
-      if (!orderMap[oid]) { 
-        const rawDate = o.配送日期 || o.deliveryDate; 
-        const normalizedDate = normalizeDate(rawDate); 
-        const statusRaw = String(o.狀態 || o.status || '').trim().toUpperCase();
-        let mappedStatus = OrderStatus.PENDING;
-        if (['SHIPPED', '已出貨'].includes(statusRaw)) mappedStatus = OrderStatus.SHIPPED;
-        else if (['PAID', '已收款'].includes(statusRaw)) mappedStatus = OrderStatus.PAID;
-        else if (['CANCELLED', '已取消', '取消', 'DELETED'].includes(statusRaw)) mappedStatus = OrderStatus.CANCELLED;
+    const orderMap: Record<string, Order> = {};
 
-        const customerName = String(o.客戶名 || o.customerName || '未知客戶').trim().replace(/[\r\n]/g, '');
-        let deliveryTime = String(o.配送時間 || o.deliveryTime || '').trim();
-        let isTimeAutoFilled = o.isTimeAutoFilled === true || o.自動補齊時間 === true || String(o.isTimeAutoFilled).toLowerCase() === 'true';
+    for (const raw of list) {
+      if (!isRecord(raw)) continue;
 
-        // 雙重防護：如果歷史資料或外部來源 (如 LINE) 無配送時間，且存在店家預設時間，則自動補齊並標記
-        if (!deliveryTime && customers && customers.length > 0) {
-          const matchedCust = customers.find(c => c.name === customerName);
-          if (matchedCust && matchedCust.deliveryTime && matchedCust.deliveryTime.trim() !== '') {
-            deliveryTime = matchedCust.deliveryTime.trim();
-            isTimeAutoFilled = true;
-          }
+      const customerName = pickCleanLine(raw, ['客戶名', 'customerName', 'CustomerName'], '未知客戶');
+      const rawDeliveryDate = pickValue(raw, ['配送日期', 'deliveryDate', 'DeliveryDate']);
+      const rawDeliveryTime = pickString(raw, ['配送時間', 'deliveryTime', 'DeliveryTime']);
+      const rawId = pickString(raw, ['訂單ID', 'id', 'ID']);
+      const oid =
+        rawId ||
+        `MIGRATED-${customerName}-${String(rawDeliveryDate ?? '')}-${rawDeliveryTime}`.trim();
+
+      if (!orderMap[oid]) {
+        const normalizedDate = normalizeRawDateInput(rawDeliveryDate);
+        const matchedCust = customerByName.get(customerName);
+
+        let deliveryTime = rawDeliveryTime;
+        let trip = pickString(raw, ['趟次', 'trip', 'Trip']);
+        let isTimeAutoFilled = pickBoolean(raw, ['isTimeAutoFilled', '自動補齊時間']);
+        let isTripAutoFilled = pickBoolean(raw, ['isTripAutoFilled', '自動補齊趟數']);
+
+        // 雙重防護：如果外部來源 (如 LINE) 無配送時間或趟數，自動從店家預設帶入
+        if (!deliveryTime && matchedCust?.deliveryTime && matchedCust.deliveryTime.trim() !== '') {
+          deliveryTime = matchedCust.deliveryTime.trim();
+          isTimeAutoFilled = true;
+        }
+        if (!trip && matchedCust?.defaultTrip && matchedCust.defaultTrip.trim() !== '') {
+          trip = matchedCust.defaultTrip.trim();
+          isTripAutoFilled = true;
         }
 
-        orderMap[oid] = { 
-          id: oid, 
-          createdAt: o.建立時間 || o.createdAt, 
-          customerName, 
-          deliveryDate: normalizedDate, 
-          deliveryTime, 
-          items: [], 
-          note: o.備註 || o.note || '', 
-          status: mappedStatus,
-          source: o.資料來源 || o.source || (String(oid).startsWith('AUTO-') ? '🤖 自動建單' : ''),
-          deliveryMethod: o.配送方式 || o.deliveryMethod || '',
-          trip: o.趟次 || o.trip || '',
+        orderMap[oid] = {
+          id: oid,
+          createdAt: String(pickValue(raw, ['建立時間', 'createdAt', 'CreatedAt']) ?? ''),
+          customerName,
+          deliveryDate: normalizedDate,
+          deliveryTime,
+          items: [],
+          note: pickString(raw, ['備註', 'note', 'Note']),
+          status: normalizeOrderStatus(pickValue(raw, ['狀態', 'status', 'Status']), preserveDeleted),
+          source: pickString(raw, ['資料來源', 'source', 'Source']) || (oid.startsWith('AUTO-') ? '🤖 自動建單' : ''),
+          deliveryMethod: pickString(raw, ['配送方式', 'deliveryMethod', 'DeliveryMethod']) || matchedCust?.deliveryMethod || '',
+          trip,
+          sortOrder: pickOptionalNumber(raw, ['SortOrder', 'sortOrder', '排序順序']),
           isTimeAutoFilled,
-          lastUpdated: safeNumber(o.lastUpdated, 0, `Order ${oid} lastUpdated`),
-          version: safeNumber(o.version || o.Version, 1, `Order ${oid} version`),
-          syncStatus: 'synced' 
-        }; 
-      } 
-      
-      if (o.品項名 || o.productName || o.productId) { 
-        orderMap[oid].items.push({ 
-          productId: String(o.產品ID || o.productId || o.品項名 || o.productName || '').trim().replace(/[\r\n]/g, ''), 
-          productName: String(o.品項名 || o.productName || '').trim().replace(/[\r\n]/g, ''), 
-          quantity: safeNumber(o.數量 || o.quantity, 0, `Order ${oid} item ${o.productName} quantity`), 
-          unit: o.單位 || o.unit || '斤' 
-        }); 
-      } 
-    }); 
+          isTripAutoFilled,
+          assignedTo: pickString(raw, ['assigned_to', 'assignedTo', '指派人員ID']),
+          assignedName: pickString(raw, ['assigned_name', 'assignedName', '指派人員姓名']),
+          lastUpdated: safeNumber(pickValue(raw, ['lastUpdated', 'LastUpdated']), 0, `Order ${oid} lastUpdated`),
+          version: safeNumber(pickValue(raw, ['version', 'Version']), 1, `Order ${oid} version`),
+          syncStatus: 'synced',
+        };
+      }
+
+      const rawProdName = pickCleanLine(raw, ['品項', '品項名', 'productName', 'ProductName']);
+      const rawProdId = pickCleanLine(raw, ['產品ID', 'productId', 'ProductId']);
+      if (rawProdName || rawProdId) {
+        const prod = findProduct(rawProdName, rawProdId);
+        orderMap[oid].items.push({
+          productId: prod ? prod.id : rawProdId || rawProdName,
+          ...(rawProdName || prod?.name ? { productName: rawProdName || prod?.name } : {}),
+          quantity: safeNumber(pickValue(raw, ['數量', 'quantity', 'Quantity']), 0, `Order ${oid} item ${rawProdName || rawProdId} quantity`),
+          unit: pickString(raw, ['單位', 'unit', 'Unit']) || prod?.unit || '斤',
+        });
+      }
+    }
+
     return Object.values(orderMap);
   }
 }

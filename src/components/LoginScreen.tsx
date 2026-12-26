@@ -40,6 +40,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [rememberUsername, setRememberUsername] = useState(() => !!localStorage.getItem('nm_remembered_username'));
 
   // 司機 PIN 碼欄位
+  const [pinUsername, setPinUsername] = useState(() => localStorage.getItem('nm_remembered_pin_user') || '');
   const [pin, setPin] = useState('');
 
   // 狀態管理
@@ -57,6 +58,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   // Ref 控制鍵盤焦點流暢切換
   const usernameInputRef = useRef<HTMLInputElement>(null);
   const passwordInputRef = useRef<HTMLInputElement>(null);
+  const pinUsernameInputRef = useRef<HTMLInputElement>(null);
   const pinInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -82,6 +84,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       } else {
         passwordInputRef.current?.focus();
       }
+    } else if (!pinUsername) {
+      pinUsernameInputRef.current?.focus();
     } else {
       pinInputRef.current?.focus();
     }
@@ -138,15 +142,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const handlePinSubmit = async (e?: React.FormEvent, customPin?: string) => {
     if (e) e.preventDefault();
     const targetPin = customPin !== undefined ? customPin : pin;
-    if (!targetPin || loading) return;
+    const cleanPinUser = pinUsername.trim();
+    if (!cleanPinUser || !targetPin || loading) return;
 
     setLoading(true);
     setError(false);
     setErrorMessage(null);
 
     try {
-      // 司機快速 PIN 碼：傳入空的 username 與 pin 作為密碼驗證
-      const res = await onLogin('', targetPin);
+      // 必須同時提供姓名或工號：只憑 PIN 登入容易被猜中
+      const res = await onLogin(cleanPinUser, targetPin);
       const success = typeof res === 'boolean' ? res : (res && res.success);
       if (!success) {
         setError(true);
@@ -154,6 +159,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           ? res.error 
           : 'PIN 碼無效或此司機帳號未啟用';
         setErrorMessage(msg);
+      } else {
+        localStorage.setItem('nm_remembered_pin_user', cleanPinUser);
       }
     } catch (err: any) {
       setError(true);
@@ -399,11 +406,34 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           <div className="space-y-4">
             <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-200/60 text-center">
               <p className="text-[11px] text-slate-500 font-bold leading-relaxed">
-                🚚 司機與現場同仁專用通道，輸入專屬 4~6 碼 PIN 快速上線
+                🚚 司機與現場同仁專用通道，輸入姓名或工號與專屬 PIN 快速上線
               </p>
             </div>
 
             <form onSubmit={handlePinSubmit}>
+              <div className="relative mb-3">
+                <div className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400">
+                  <User className="w-4 h-4" />
+                </div>
+                <input
+                  ref={pinUsernameInputRef}
+                  type="text"
+                  aria-label="姓名或工號"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck="false"
+                  placeholder="請輸入姓名或工號"
+                  value={pinUsername}
+                  onChange={(e) => { setPinUsername(e.target.value); setError(false); }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      pinInputRef.current?.focus();
+                    }
+                  }}
+                  className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 bg-white text-sm font-medium text-slate-800 outline-none transition-all focus:border-slate-800 focus:ring-2 focus:ring-slate-800/10"
+                />
+              </div>
               <div className="relative">
                 <input
                   ref={pinInputRef}
@@ -470,9 +500,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               <motion.button
                 whileTap={{ scale: 0.98 }}
                 type="submit"
-                disabled={loading || !pin}
+                disabled={loading || !pinUsername.trim() || !pin}
                 className={`w-full py-3.5 mt-4 rounded-xl font-bold text-sm tracking-widest flex items-center justify-center gap-2 transition-all duration-200 shadow-md ${
-                  loading || !pin 
+                  loading || !pinUsername.trim() || !pin
                     ? 'bg-slate-100 text-slate-400 cursor-not-allowed shadow-none' 
                     : 'bg-emerald-600 text-white hover:bg-emerald-700 active:bg-emerald-800 shadow-emerald-600/20'
                 }`}

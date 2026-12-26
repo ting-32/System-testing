@@ -1,0 +1,115 @@
+@import "tailwindcss";
+
+@theme {
+  --color-morandi-oatmeal: #F2F0E9;
+  --color-morandi-paper: #FFFFFF;
+  --color-morandi-charcoal: #3E3C3A;
+  --color-morandi-pebble: #8C8984;
+  --color-morandi-blue: #5D7586;
+  --color-morandi-pink: #C79F98;
+  --color-morandi-green-bg: #E3ECE6;
+  --color-morandi-green-text: #4A6356;
+  --color-morandi-amber-bg: #F9F1E6;
+  --color-morandi-amber-text: #9C7C58;
+
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", "Helvetica Neue", "Segoe UI", Roboto, Arial, sans-serif;
+
+  --shadow-morandi: 0 4px 20px -2px rgba(62, 60, 58, 0.05);
+  --shadow-morandi-lg: 0 10px 25px -5px rgba(62, 60, 58, 0.08);
+}
+
+/* Tailwind v3 相容層：避免未指定邊框色或按鈕游標在 v4 產生視覺差異 */
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-gray-200, currentColor);
+  }
+
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+
+  * {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    font-family: "Inter", "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+    background-color: #F2F0E9; /* morandi-oatmeal */
+    color: #3E3C3A; /* morandi-charcoal */
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    line-height: 1.625;
+  }
+}
+
+/* Custom scrollbar for better aesthetics */
+::-webkit-scrollbar {
+  width: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #F2F0E9;
+}
+::-webkit-scrollbar-thumb {
+  background: #C79F98; /* dusty pink thumb */
+  border-radius: 10px;
+}
+
+/* 長輩舒適模式（語意化規則：不覆寫 w-12/h-12/w-16/h-16 寬度與全域 padding/gap） */
+html[data-layout="compact"] body {
+  font-size: 16px;
+  line-height: 1.55;
+}
+html[data-layout="compact"] .text-xs {
+  font-size: 0.8125rem; /* 13px，微幅放大保持標籤可讀 */
+  line-height: 1.35;
+}
+html[data-layout="compact"] [class*="text-[10px]"] {
+  font-size: 0.6875rem; /* 11px 下限，避免過小字難辨識 */
+}
+html[data-layout="compact"] .text-morandi-pebble {
+  color: #6B6762; /* 提升次要文字對比度 */
+}
+html[data-layout="compact"] [data-compact-scope="orders-toolbar"] {
+  padding-top: 6px;
+  padding-bottom: 10px;
+}
+html[data-layout="compact"] [data-compact-scope="orders-toolbar"] .h-12,
+html[data-layout="compact"] [data-compact-scope="orders-toolbar"] input {
+  min-height: 48px;
+}
+html[data-layout="compact"] [data-compact-scope="orders-toolbar"] input::placeholder {
+  color: #9CA3AF; /* 讓搜尋提示字更清楚 */
+}
+html[data-layout="compact"] [data-compact-scope="orders-page"] {
+  row-gap: 12px;
+}
+html[data-layout="compact"] [data-compact-scope="orders-page"] > * + * {
+  margin-top: 12px;
+}
+
+/* Print styles */
+@media print {
+  @page { margin: 0; }
+  body { padding: 1.5cm; }
+
+  .no-print {
+    display: none !important;
+  }
+
+  body, html, #root {
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  .modal-container {
+    position: static !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: transparent !important;
+  }
+}

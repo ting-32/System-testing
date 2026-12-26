@@ -216,7 +216,8 @@ function getConfigSheet() {
   if (!sheet) {
     sheet = SS.insertSheet("Config");
     sheet.getRange("A1").setValue("SystemPassword");
-    sheet.getRange("B1").setNumberFormat("@").setValue("8888"); 
+    // 不使用固定預設密碼：首次建立時產生隨機密碼，由試算表擁有者自行查看 B1
+    sheet.getRange("B1").setNumberFormat("@").setValue(Utilities.getUuid().replace(/-/g, "").slice(0, 16));
   }
   return sheet;
 }
@@ -298,8 +299,10 @@ function doPost(e) {
   try {
     const params = JSON.parse(e.postData.contents);
     
-    if (params.events && Array.isArray(params.events)) {
-      return handleLineWebhook(params);
+    // GAS 讀不到 LINE 簽章標頭，無法辨識真偽，因此不接受直接送來的 LINE 事件。
+    // 合法事件一律由 Cloudflare Worker 驗簽後，帶共用密鑰走 edgeWebhookDispatch。
+    if (Array.isArray(params.events)) {
+      return rejectDirectLineWebhook_(params.events);
     }
     
     const action = params.action;
@@ -862,12 +865,59 @@ function getOrder(data, currentUser = null) {
   return order;
 }
 
+const MIN_PASSWORD_LENGTH = 8;
+const LOGIN_MAX_ATTEMPTS = 5;
+const LOGIN_LOCK_SECONDS = 900;
+
+function getLoginFailKey_(username) {
+  const digest = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    String(username || '').trim().toLowerCase(),
+    Utilities.Charset.UTF_8
+  );
+  return "LOGIN_FAIL_" + Utilities.base64EncodeWebSafe(digest);
+}
+
+/**
+ * 驗證密碼「之前」先登記一次嘗試；以帳號計次（不可用前端自報的 deviceId，否則換個裝置代碼就能繞過）。
+ * 用鎖包住讀寫，避免同時送出大量請求繞過次數限制。
+ */
+function reserveLoginAttempt_(failKey) {
+  const cache = CacheService.getScriptCache();
+  const lock = LockService.getScriptLock();
+  let locked = false;
+  try { locked = lock.tryLock(5000); } catch (e) {}
+  try {
+    const used = Number(cache.get(failKey)) || 0;
+    if (used >= LOGIN_MAX_ATTEMPTS) return { allowed: false, used };
+    cache.put(failKey, String(used + 1), LOGIN_LOCK_SECONDS);
+    return { allowed: true, used: used + 1 };
+  } finally {
+    if (locked) lock.releaseLock();
+  }
+}
+
 function login(data) {
+  data = data || {};
   const dId = String(data.deviceId || "未知裝置").trim();
   const uAgent = String(data.userAgent || "未知環境").trim();
   const inputUsername = String(data.username || "").trim();
   const inputPassword = String(data.password || "").trim();
   const cache = CacheService.getScriptCache();
+
+  if (!inputUsername) {
+    return { success: false, error: "請輸入帳號或工號（系統管理員請輸入 admin）" };
+  }
+  if (!inputPassword) {
+    return { success: false, error: "請輸入密碼或 PIN 碼" };
+  }
+
+  // 0. 帳號層級的嘗試次數限制：鎖定期間即使密碼正確也不放行，否則仍可持續猜密碼
+  const failKey = getLoginFailKey_(inputUsername);
+  const attempt = reserveLoginAttempt_(failKey);
+  if (!attempt.allowed) {
+    return { success: false, error: "密碼錯誤次數過多，此帳號已暫時鎖定 15 分鐘，請稍後再試。" };
+  }
 
   // 1. 優先檢查 Users 表（必須提供帳號或工號，避免空白帳號暴力比對所有員工）
   const usersSheet = SS.getSheetByName("Users") || SS.getSheetByName("USERS") || SS.getSheetByName("使用者");
@@ -933,7 +983,6 @@ function login(data) {
               usersSheet.getRange(i + 1, lastActiveIdx + 1).setValue(safeFormatDate(new Date(), "yyyy-MM-dd HH:mm:ss"));
             } catch (e) {}
 
-            const failKey = "LOGIN_FAIL_" + encodeURIComponent(dId.slice(0, 60));
             cache.remove(failKey);
 
             const userId = rowId || rowUsername || `U${i}`;
@@ -963,25 +1012,33 @@ function login(data) {
 
   // 2. 取得資料庫密碼進行驗證 (相容既有 PIN / SuperAdmin)
   const sheet = getConfigSheet();
-  let dbPassword = sheet.getRange("B1").getDisplayValue().trim() || "8888";
+  const dbPassword = sheet.getRange("B1").getDisplayValue().trim();
+  const normUsername = inputUsername.toLowerCase();
+  const isAdminUsername = normUsername === "admin";
 
-  // 檢查是否為員工 PIN 碼
+  // 空白或舊預設密碼一律不可登入，須由試算表擁有者先更改
+  if (isAdminUsername && (!dbPassword || (dbPassword === "8888" && inputPassword === "8888"))) {
+    writeSystemLog("SYSTEM_LOGIN_BLOCKED", "管理員密碼尚未變更，已拒絕登入", JSON.stringify({ deviceId: dId, userAgent: uAgent }));
+    return { success: false, error: "管理員密碼尚未設定或仍是舊預設值，已停止使用。請開啟試算表的 Config 工作表，將 B1 改為至少 8 碼的新密碼後再登入。" };
+  }
+
+  // 檢查是否為員工 PIN 碼（必須同時符合姓名或工號，不可只憑 PIN）
   let matchedUser = null;
   const accountsSheet = SS.getSheetByName("ACCOUNTS");
   if (accountsSheet) {
     const accounts = getSheetData(accountsSheet);
-    matchedUser = accounts.find(a => String(a.PIN) === inputPassword && String(a.IsActive).toUpperCase() === "TRUE");
+    matchedUser = accounts.find(a =>
+      [a.ID, a.id, a.Name].some(v => String(v || '').trim().toLowerCase() === normUsername) &&
+      String(a.PIN || '').trim() === inputPassword &&
+      String(a.IsActive).toUpperCase() === "TRUE"
+    );
   }
 
-  const isSuperAdmin = (inputPassword === dbPassword);
+  const isSuperAdmin = isAdminUsername && dbPassword !== "8888" && inputPassword === dbPassword;
   const isCorrect = (matchedUser !== null && matchedUser !== undefined) || isSuperAdmin;
 
-  // ==========================================
-  // 核心原則 1：手持正確密碼者，永遠 100% 立即放行！
-  // ==========================================
   if (isCorrect) {
-    const failKey = "LOGIN_FAIL_" + encodeURIComponent(dId.slice(0, 60));
-    cache.remove(failKey); // 驗證成功，清除該裝置的失敗紀錄
+    cache.remove(failKey); // 驗證成功，清除該帳號的失敗紀錄
 
     if (matchedUser) {
       const rawRole = String(matchedUser.Role || "staff").trim().toLowerCase();
@@ -1002,15 +1059,12 @@ function login(data) {
   }
 
   // ==========================================
-  // 核心原則 2：若密碼錯誤，啟動焦油坑延遲與單機限流
+  // 密碼錯誤：延遲回應（次數已於驗證前登記）
   // ==========================================
-  const failKey = "LOGIN_FAIL_" + encodeURIComponent(dId.slice(0, 60));
-  const failCount = Number(cache.get(failKey)) || 0;
-  const newFailCount = failCount + 1;
-  cache.put(failKey, String(newFailCount), 900); // 鎖定/保留 15 分鐘
+  const newFailCount = attempt.used;
   Utilities.sleep(2500);
 
-  const remaining = Math.max(0, 5 - newFailCount);
+  const remaining = Math.max(0, LOGIN_MAX_ATTEMPTS - newFailCount);
   writeSystemLog("SYSTEM_LOGIN_FAILED", "系統登入失敗", JSON.stringify({ 
     deviceId: dId, 
     userAgent: uAgent, 
@@ -1020,7 +1074,7 @@ function login(data) {
 
   const errorMsg = remaining > 0 
     ? `無效的帳號密碼或 PIN 碼 (剩餘嘗試次數: ${remaining})`
-    : "密碼錯誤次數過多，該裝置已暫時鎖定 15 分鐘，請稍後再試。";
+    : "密碼錯誤次數過多，此帳號已暫時鎖定 15 分鐘，請稍後再試。";
   return { success: false, error: errorMsg };
 }
 
@@ -1174,27 +1228,23 @@ function handleBindLiffAccount(data, tokenPayload) {
 }
 
 /**
- * 管理員應急重置登入鎖定 (可在 Apps Script 編輯器手動執行)
+ * 管理員應急解除登入鎖定 (可在 Apps Script 編輯器手動執行；未指定帳號時解除 admin)
  */
-function resetLoginLockout(deviceId) {
-  const cache = CacheService.getScriptCache();
-  if (deviceId) {
-    cache.remove("LOGIN_FAIL_" + encodeURIComponent(deviceId.slice(0, 60)));
-  }
-  cache.remove("GLOBAL_LOGIN_FAIL_COUNT");
-  cache.remove("GLOBAL_LOGIN_LOCKED_UNTIL");
-  console.log("✅ 登入鎖定快取已清除");
+function resetLoginLockout(username) {
+  const target = (typeof username === 'string' && username.trim()) ? username.trim() : 'admin';
+  CacheService.getScriptCache().remove(getLoginFailKey_(target));
+  console.log("✅ 已解除登入鎖定：" + target);
 }
 
 function changePassword(data) {
   const sheet = getConfigSheet();
   
   // Get current DB password
-  let dbOld = sheet.getRange("B1").getDisplayValue().trim();
+  const dbOld = sheet.getRange("B1").getDisplayValue().trim();
   
-  // If empty, treat as 8888
+  // 未設定密碼時不可由此變更，須由試算表擁有者直接設定 B1
   if (!dbOld) {
-    dbOld = "8888";
+    return false;
   }
   
   const inputOld = String(data.oldPassword).trim();
@@ -1206,7 +1256,7 @@ function changePassword(data) {
   
   // Write new password as explicit text
   const newPwd = String(data.newPassword).trim();
-  if (newPwd.length < 4) {
+  if (newPwd.length < MIN_PASSWORD_LENGTH) {
     return false;
   }
   sheet.getRange("B1").setNumberFormat("@").setValue(newPwd);
@@ -1290,6 +1340,7 @@ function parseLastUpdated(val) {
 }
 
 function getData(startDateStr, since = 0, currentUser = null) {
+  const requestStartTs = Date.now();
   const sheets = getSheets();
   const cache = CacheService.getScriptCache();
   const CACHE_KEY = "APP_CACHE_CPT";
@@ -1561,14 +1612,20 @@ function getData(startDateStr, since = 0, currentUser = null) {
   // 1. 取得通知日誌最新時間 (支援中文與英文工作表名稱)
   const traceSheet = SS.getSheetByName("執行日誌") || SS.getSheetByName("TraceLogs");
   const traceLastRow = traceSheet ? traceSheet.getLastRow() : 0;
-  const latestNotifyLogTs = traceLastRow > 1 ? new Date(traceSheet.getRange(traceLastRow, 1).getValue()).getTime() : 0;
+  const rawTraceTs = traceLastRow > 1 ? new Date(traceSheet.getRange(traceLastRow, 1).getValue()).getTime() : 0;
+  const latestNotifyLogTs = Number.isFinite(rawTraceTs) ? rawTraceTs : 0;
 
   // 2. 取得系統操作日誌最新時間 (支援中文與英文工作表名稱)
   const sysSheet = SS.getSheetByName("系統操作日誌") || SS.getSheetByName("SystemLogs");
   const sysLastRow = sysSheet ? sysSheet.getLastRow() : 0;
-  const latestSystemLogTs = sysLastRow > 1 ? new Date(sysSheet.getRange(sysLastRow, 1).getValue()).getTime() : 0;
+  const rawSysTs = sysLastRow > 1 ? new Date(sysSheet.getRange(sysLastRow, 1).getValue()).getTime() : 0;
+  const latestSystemLogTs = Number.isFinite(rawSysTs) ? rawSysTs : 0;
 
-  return { customers, products, orders, trips, settings, allActiveOrderIds, serverGlobalTs: new Date().getTime(), latestNotifyLogTs, latestSystemLogTs };
+  // 以讀取開始時間再回退 2 分鐘作為同步遊標緩衝，避免併發寫入落在讀取視窗內造成漏單
+  const SYNC_CURSOR_BUFFER_MS = 2 * 60 * 1000;
+  const safeServerGlobalTs = Math.max(0, requestStartTs - SYNC_CURSOR_BUFFER_MS);
+
+  return { customers, products, orders, trips, settings, allActiveOrderIds, serverGlobalTs: safeServerGlobalTs, latestNotifyLogTs, latestSystemLogTs };
 }
 
 function getRemindRulesSheet() {
@@ -2183,19 +2240,18 @@ function updateOrderContent(orderData) {
       timestamp = Utilities.formatDate(new Date(), SS.getSpreadsheetTimeZone(), "yyyy/MM/dd HH:mm:ss");
     }
 
-    // Filter out old rows (In-Memory Deletion)
-    const newRows = [];
+    // 收集該訂單原有的列號（1-based，由小到大），避免整表 clearContent() 重寫造成資料歸零風險
+    const oldRowNumbers = [];
     if (lastRow > 1) {
       for (let i = 1; i < values.length; i++) {
-        if (String(values[i][1]).trim() !== targetId) {
-          const r = values[i].slice();
-          while (r.length < totalCols) r.push("");
-          newRows.push(r.slice(0, totalCols));
+        if (String(values[i][1]).trim() === targetId) {
+          oldRowNumbers.push(i + 1);
         }
       }
     }
 
-    // Append new rows
+    // 組裝更新後的訂單明細列
+    const newOrderRows = [];
     if (orderData.items && Array.isArray(orderData.items)) {
       let lazyProdMap = null;
       let lazyCustInfo = null;
@@ -2258,17 +2314,47 @@ function updateOrderContent(orderData) {
         }
         row[versionColIdx] = currentVersion + 1; 
         
-        newRows.push(row);
+        newOrderRows.push(row);
       });
     }
 
-    if (lastRow > 1) {
-      sheet.getRange(2, 1, lastRow - 1, totalCols).clearContent();
+    // 1. 原地覆寫重疊列（只寫入受影響列，不清空整張 Orders 表）
+    const overwriteCount = Math.min(oldRowNumbers.length, newOrderRows.length);
+    if (overwriteCount > 0) {
+      let blockStartIdx = 0;
+      for (let i = 1; i <= overwriteCount; i++) {
+        const isContiguous = i < overwriteCount && oldRowNumbers[i] === oldRowNumbers[i - 1] + 1;
+        if (!isContiguous) {
+          const startRow = oldRowNumbers[blockStartIdx];
+          const slice = newOrderRows.slice(blockStartIdx, i);
+          normalizeOrdersTimeRange_(sheet, startRow, slice);
+          safeSetValues(sheet, startRow, 1, slice);
+          blockStartIdx = i;
+        }
+      }
     }
-    
-    if (newRows.length > 0) {
-      normalizeOrdersTimeRange_(sheet, 2, newRows);
-      safeSetValues(sheet, 2, 1, newRows);
+
+    // 2. 若新明細比舊明細多，直接附加在表尾
+    if (newOrderRows.length > oldRowNumbers.length) {
+      const extraRows = newOrderRows.slice(oldRowNumbers.length);
+      const appendStartRow = sheet.getLastRow() + 1;
+      normalizeOrdersTimeRange_(sheet, appendStartRow, extraRows);
+      safeSetValues(sheet, appendStartRow, 1, extraRows);
+    }
+
+    // 3. 若舊明細比新明細多，由下往上合併連續區塊刪除多餘列
+    if (oldRowNumbers.length > newOrderRows.length) {
+      const rowsToDelete = oldRowNumbers.slice(newOrderRows.length); // 已遞增排序
+      let endIdx = rowsToDelete.length - 1;
+      for (let i = rowsToDelete.length - 2; i >= -1; i--) {
+        const isContiguous = i >= 0 && rowsToDelete[i] === rowsToDelete[i + 1] - 1;
+        if (!isContiguous) {
+          const startRow = rowsToDelete[i + 1];
+          const delCount = rowsToDelete[endIdx] - startRow + 1;
+          sheet.deleteRows(startRow, delCount);
+          endIdx = i;
+        }
+      }
     }
     invalidateLineCaches({ orders: true });
     
@@ -2695,38 +2781,53 @@ function deleteOrder(data) {
 }
 
 function reorderProducts(orderedIds) {
-  const sheet = getSheets().PRODUCTS;
-  const headerMap = ensureHeadersBatch(sheet, ["LastUpdated"]);
-  const lastUpdatedColIdx = headerMap["LastUpdated"];
-  const values = sheet.getDataRange().getValues();
-  if (values.length <= 1) return true;
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(15000);
+    const sheet = getSheets().PRODUCTS;
+    const headerMap = ensureHeadersBatch(sheet, ["LastUpdated"]);
+    const lastUpdatedColIdx = headerMap["LastUpdated"];
+    const values = sheet.getDataRange().getValues();
+    if (values.length <= 1) return true;
 
-  const newLastUpdatedTs = String(new Date().getTime());
+    const newLastUpdatedTs = String(new Date().getTime());
+    const colCount = values[0].length;
+    const rows = values.slice(1);
+    const map = new Map();
+    rows.forEach(r => {
+      const normalized = r.slice();
+      while (normalized.length < colCount) normalized.push("");
+      map.set(String(normalized[0]), normalized);
+    });
+    const newRows = [];
 
-  const headers = values[0];
-  const rows = values.slice(1);
-  const map = new Map();
-  rows.forEach(r => map.set(String(r[0]), r));
-  const newRows = [];
-  
-  orderedIds.forEach(id => {
-    if (map.has(String(id))) {
-      const row = map.get(String(id));
-      row[lastUpdatedColIdx] = newLastUpdatedTs; 
-      newRows.push(row);
-      map.delete(String(id));
-    }
-  });
-  
-  map.forEach(r => {
+    orderedIds.forEach(id => {
+      if (map.has(String(id))) {
+        const row = map.get(String(id));
+        row[lastUpdatedColIdx] = newLastUpdatedTs;
+        newRows.push(row);
+        map.delete(String(id));
+      }
+    });
+
+    map.forEach(r => {
       r[lastUpdatedColIdx] = newLastUpdatedTs;
       newRows.push(r);
-  });
-  
-  sheet.getRange(2, 1, sheet.getLastRow() - 1, sheet.getLastColumn()).clearContent();
-  safeSetValues(sheet, 2, 1, newRows);
-  invalidateLineCaches({ products: true });
-  return true;
+    });
+
+    // 直接覆寫而非先整表 clearContent()，避免中斷造成商品表歸零
+    if (newRows.length > 0) {
+      safeSetValues(sheet, 2, 1, newRows);
+    }
+    const existingDataRows = rows.length;
+    if (existingDataRows > newRows.length) {
+      sheet.deleteRows(2 + newRows.length, existingDataRows - newRows.length);
+    }
+    invalidateLineCaches({ products: true });
+    return true;
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function reorderOrders(data) {
@@ -6865,6 +6966,23 @@ function parseChineseWeekdayNumber(token) {
   return map[s] !== undefined ? map[s] : null;
 }
 
+function rejectDirectLineWebhook_(events) {
+  // LINE 後台按 Verify 會送空陣列，不含任何操作
+  if (events.length > 0) {
+    const cache = CacheService.getScriptCache();
+    if (!cache.get("DIRECT_LINE_BLOCK_LOGGED")) {
+      cache.put("DIRECT_LINE_BLOCK_LOGGED", "1", 600); // 10 分鐘最多記一次，避免被灌爆日誌
+      writeSystemLog("SYSTEM_UNAUTHORIZED_EDGE", "已拒絕未經 Worker 驗簽的 LINE 事件", JSON.stringify({
+        hint: "若 LINE 機器人沒有回應，請將 LINE Webhook URL 改為 Cloudflare Worker 的 /webhook 網址"
+      }));
+    }
+  }
+  return ContentService.createTextOutput("OK").setMimeType(ContentService.MimeType.TEXT);
+}
+
+/**
+ * 處理 LINE 事件。僅供 handleEdgeWebhookDispatch 在密鑰驗證通過後呼叫。
+ */
 function handleLineWebhook(payload) {
   const channelToken = getCachedLineChannelToken();
 
@@ -8118,8 +8236,17 @@ function processLineCommandOrQuery(rawText, lineUserId) {
     return handleWriteIntent(fallbackWrite);
   }
 
+  // 查詢同樣涉及客戶與帳款資料：必須是已綁定且啟用中的同仁（也避免陌生人消耗 AI 額度）
+  const queryUser = lineUserId ? getUserByLineId(lineUserId) : null;
+  if (!queryUser) {
+    return "🔒 此功能僅供已綁定的同仁使用。\n請先向管理員取得一次性綁定碼，並輸入：#綁定 工號 綁定碼";
+  }
+  if (!queryUser.isActive) {
+    return `🔒 帳號【${queryUser.name}】目前已停用，無法查詢資料。`;
+  }
+
   // 3. 本地查詢規則引擎 (先跑正則，命中直接回傳；未命中回傳 null 才交給 Gemini AI)
-  const regexQueryReply = processLineOrderQuery(cleanText, true, true);
+  const regexQueryReply = processLineOrderQuery(cleanText, true, true, queryUser);
   if (regexQueryReply !== null) {
     return regexQueryReply;
   }
@@ -8131,34 +8258,34 @@ function processLineCommandOrQuery(rawText, lineUserId) {
       return handleWriteIntent(aiIntent);
     }
     if (aiIntent.action === 'BUSINESS_STATUS' && aiIntent.customerName) {
-      return queryCustomerBusinessStatus(ss, aiIntent.customerName, todayStr, timeZone);
+      return queryCustomerBusinessStatus(ss, aiIntent.customerName, todayStr, timeZone, queryUser);
     }
     if (aiIntent.action === 'HOLIDAY_INFO' && aiIntent.customerName) {
       return queryCustomerHolidayInfo(ss, aiIntent.customerName, todayStr, timeZone);
     }
     if (aiIntent.action === 'DELIVERY_STATUS' && aiIntent.customerName) {
-      return queryDeliveryStatusOnly(ss, aiIntent.customerName, todayStr);
+      return queryDeliveryStatusOnly(ss, aiIntent.customerName, todayStr, queryUser);
     }
     if (aiIntent.action === 'CUSTOMER_PROFILE' && aiIntent.customerName) {
-      return queryCustomerProfileOverview(ss, aiIntent.customerName, todayStr, timeZone);
+      return queryCustomerProfileOverview(ss, aiIntent.customerName, todayStr, timeZone, queryUser);
     }
     if (aiIntent.action === 'TODAY_STATUS' && aiIntent.customerName) {
-      return queryTodayOrderStatus(ss, aiIntent.customerName, todayStr);
+      return queryTodayOrderStatus(ss, aiIntent.customerName, todayStr, queryUser);
     }
     if (aiIntent.action === 'DATE_ORDER' && aiIntent.customerName) {
       const targetDate = aiIntent.targetDate || todayStr;
       const displayDate = targetDate.substring(5);
-      return queryDateOrders(ss, aiIntent.customerName, targetDate, displayDate);
+      return queryDateOrders(ss, aiIntent.customerName, targetDate, displayDate, queryUser);
     }
     if (aiIntent.action === 'MONTHLY_BILL' && aiIntent.customerName) {
       const monthNum = aiIntent.month || parseInt(todayStr.split('-')[1], 10);
       const yearStr = aiIntent.year || currentYear;
-      return queryMonthlyBill(ss, aiIntent.customerName, monthNum, yearStr);
+      return queryMonthlyBill(ss, aiIntent.customerName, monthNum, yearStr, queryUser);
     }
     if (aiIntent.action === 'GENERATE_PDF' && aiIntent.customerName) {
       const monthNum = aiIntent.month || parseInt(todayStr.split('-')[1], 10);
       const yearStr = aiIntent.year || currentYear;
-      return generateMonthlyStatementPDF(ss, aiIntent.customerName, monthNum, yearStr);
+      return generateMonthlyStatementPDF(ss, aiIntent.customerName, monthNum, yearStr, queryUser);
     }
   }
 
@@ -8177,7 +8304,7 @@ function processLineCommandOrQuery(rawText, lineUserId) {
 /**
  * 相容舊有呼叫與測試函式 testLineBotQuery
  */
-function processLineOrderQuery(rawText, skipAi, returnNullOnMiss) {
+function processLineOrderQuery(rawText, skipAi, returnNullOnMiss, lineUser) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const timeZone = ss.getSpreadsheetTimeZone() || "Asia/Taipei";
   const now = new Date();
@@ -8190,34 +8317,34 @@ function processLineOrderQuery(rawText, skipAi, returnNullOnMiss) {
     const aiIntent = parseQueryIntentWithGemini(cleanText, todayStr);
     if (aiIntent && aiIntent.action) {
       if (aiIntent.action === 'BUSINESS_STATUS' && aiIntent.customerName) {
-        return queryCustomerBusinessStatus(ss, aiIntent.customerName, todayStr, timeZone);
+        return queryCustomerBusinessStatus(ss, aiIntent.customerName, todayStr, timeZone, lineUser);
       }
       if (aiIntent.action === 'HOLIDAY_INFO' && aiIntent.customerName) {
         return queryCustomerHolidayInfo(ss, aiIntent.customerName, todayStr, timeZone);
       }
       if (aiIntent.action === 'DELIVERY_STATUS' && aiIntent.customerName) {
-        return queryDeliveryStatusOnly(ss, aiIntent.customerName, todayStr);
+        return queryDeliveryStatusOnly(ss, aiIntent.customerName, todayStr, lineUser);
       }
       if (aiIntent.action === 'CUSTOMER_PROFILE' && aiIntent.customerName) {
-        return queryCustomerProfileOverview(ss, aiIntent.customerName, todayStr, timeZone);
+        return queryCustomerProfileOverview(ss, aiIntent.customerName, todayStr, timeZone, lineUser);
       }
       if (aiIntent.action === 'TODAY_STATUS' && aiIntent.customerName) {
-        return queryTodayOrderStatus(ss, aiIntent.customerName, todayStr);
+        return queryTodayOrderStatus(ss, aiIntent.customerName, todayStr, lineUser);
       }
       if (aiIntent.action === 'DATE_ORDER' && aiIntent.customerName) {
         const targetDate = aiIntent.targetDate || todayStr;
         const displayDate = targetDate.substring(5);
-        return queryDateOrders(ss, aiIntent.customerName, targetDate, displayDate);
+        return queryDateOrders(ss, aiIntent.customerName, targetDate, displayDate, lineUser);
       }
       if (aiIntent.action === 'MONTHLY_BILL' && aiIntent.customerName) {
         const monthNum = aiIntent.month || parseInt(todayStr.split('-')[1], 10);
         const yearStr = aiIntent.year || currentYear;
-        return queryMonthlyBill(ss, aiIntent.customerName, monthNum, yearStr);
+        return queryMonthlyBill(ss, aiIntent.customerName, monthNum, yearStr, lineUser);
       }
       if (aiIntent.action === 'GENERATE_PDF' && aiIntent.customerName) {
         const monthNum = aiIntent.month || parseInt(todayStr.split('-')[1], 10);
         const yearStr = aiIntent.year || currentYear;
-        return generateMonthlyStatementPDF(ss, aiIntent.customerName, monthNum, yearStr);
+        return generateMonthlyStatementPDF(ss, aiIntent.customerName, monthNum, yearStr, lineUser);
       }
     }
   }
@@ -8240,7 +8367,7 @@ function processLineOrderQuery(rawText, skipAi, returnNullOnMiss) {
   if (businessMatch) {
     const custName = businessMatch[1].replace(/^(?:幫我|請幫我|查|查詢|看|今天|今日)\s*/, '').trim();
     if (custName) {
-      return queryCustomerBusinessStatus(ss, custName, todayStr, timeZone);
+      return queryCustomerBusinessStatus(ss, custName, todayStr, timeZone, lineUser);
     }
   }
 
@@ -8251,7 +8378,7 @@ function processLineOrderQuery(rawText, skipAi, returnNullOnMiss) {
   if (deliveryProgressMatch) {
     const custName = deliveryProgressMatch[1].replace(/^(?:今天|今日|幫我|請幫我|查|查詢)/, '').trim();
     if (custName) {
-      return queryDeliveryStatusOnly(ss, custName, todayStr);
+      return queryDeliveryStatusOnly(ss, custName, todayStr, lineUser);
     }
   }
 
@@ -8262,7 +8389,7 @@ function processLineOrderQuery(rawText, skipAi, returnNullOnMiss) {
   if (pdfMatch) {
     const custName = pdfMatch[1].replace(/^(?:幫我|請幫我|查|查詢)/, '').trim();
     const monthNum = parseInt(pdfMatch[2], 10);
-    return generateMonthlyStatementPDF(ss, custName, monthNum, currentYear);
+    return generateMonthlyStatementPDF(ss, custName, monthNum, currentYear, lineUser);
   }
 
   // ----------------------------------------------------
@@ -8272,7 +8399,7 @@ function processLineOrderQuery(rawText, skipAi, returnNullOnMiss) {
   if (monthlyBillMatch) {
     const custName = monthlyBillMatch[1].replace(/^(?:幫我|請幫我)/, '').trim();
     const monthNum = parseInt(monthlyBillMatch[2], 10);
-    return queryMonthlyBill(ss, custName, monthNum, currentYear);
+    return queryMonthlyBill(ss, custName, monthNum, currentYear, lineUser);
   }
 
   // ----------------------------------------------------
@@ -8284,7 +8411,7 @@ function processLineOrderQuery(rawText, skipAi, returnNullOnMiss) {
     const monthStr = String(dateMatch[2]).padStart(2, '0');
     const dayStr = String(dateMatch[3]).padStart(2, '0');
     const targetDate = `${currentYear}-${monthStr}-${dayStr}`;
-    return queryDateOrders(ss, custName, targetDate, `${monthStr}/${dayStr}`);
+    return queryDateOrders(ss, custName, targetDate, `${monthStr}/${dayStr}`, lineUser);
   }
 
   // ----------------------------------------------------
@@ -8297,7 +8424,7 @@ function processLineOrderQuery(rawText, skipAi, returnNullOnMiss) {
       .replace(/^(?:今天|今日|幫我|請幫我|查|查詢)/, '')
       .trim();
     if (custName) {
-      return queryTodayOrderStatus(ss, custName, todayStr);
+      return queryTodayOrderStatus(ss, custName, todayStr, lineUser);
     }
   }
 
@@ -8313,7 +8440,7 @@ function processLineOrderQuery(rawText, skipAi, returnNullOnMiss) {
       return n && (n === custLower || n.includes(custLower) || custLower.includes(n));
     });
     if (hasCustMatch || !returnNullOnMiss) {
-      return queryCustomerProfileOverview(ss, custName, todayStr, timeZone);
+      return queryCustomerProfileOverview(ss, custName, todayStr, timeZone, lineUser);
     }
   }
 
@@ -9374,9 +9501,79 @@ function formatOffDaysToChinese(rawOffDays) {
 }
 
 /**
+ * 依權限過濾訂單：沒有 view_all_orders 權限者只能看到指派給自己的訂單（與網頁版規則一致）
+ */
+function filterOrdersForLineUser_(orders, lineUser) {
+  if (!lineUser) return [];
+  if (hasPermission(lineUser.role, 'view_all_orders')) return orders;
+  const myId = String(lineUser.userId || '').trim();
+  const myName = String(lineUser.name || '').trim();
+  return orders.filter(o => {
+    const aId = String(o.assignedTo || '').trim();
+    const aName = String(o.assignedName || '').trim();
+    return (myId && aId === myId) || (myName && (aName === myName || aId === myName));
+  });
+}
+
+function getLineScopeNote_(lineUser) {
+  return (lineUser && hasPermission(lineUser.role, 'view_all_orders')) ? '' : '（僅顯示指派給您的訂單）';
+}
+
+// 對帳單 PDF 分享連結的有效時間與到期紀錄
+const STATEMENT_PDF_SHARE_HOURS = 24;
+const STATEMENT_PDF_PROP_PREFIX = "STATEMENT_PDF_EXP_";
+
+function ensureStatementPdfCleanupTrigger_() {
+  const handler = 'closeExpiredStatementPdfs';
+  const exists = ScriptApp.getProjectTriggers().some(t => t.getHandlerFunction() === handler);
+  if (!exists) {
+    ScriptApp.newTrigger(handler).timeBased().everyHours(1).create();
+  }
+}
+
+/**
+ * 每小時執行：關閉已到期對帳單 PDF 的公開連結（檔案仍保留在擁有者的雲端硬碟）
+ */
+function closeExpiredStatementPdfs() {
+  const props = PropertiesService.getScriptProperties();
+  const all = props.getProperties();
+  Object.keys(all).forEach(key => {
+    if (key.indexOf(STATEMENT_PDF_PROP_PREFIX) !== 0) return;
+    if (Number(all[key]) > Date.now()) return;
+    const fileId = key.slice(STATEMENT_PDF_PROP_PREFIX.length);
+    try {
+      DriveApp.getFileById(fileId).setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.VIEW);
+      props.deleteProperty(key);
+    } catch (e) {
+      // 保留紀錄，下次再試；逾 30 天仍失敗（多半是檔案已刪除）才放棄
+      console.error("關閉對帳單連結失敗：" + fileId + " " + e);
+      if (Date.now() - Number(all[key]) > 30 * 24 * 60 * 60 * 1000) props.deleteProperty(key);
+    }
+  });
+}
+
+/**
+ * 手動執行一次：關閉過去已產生、仍永久公開的對帳單 PDF 連結（不會刪除檔案）
+ */
+function closeAllOldStatementPdfLinks() {
+  const props = PropertiesService.getScriptProperties();
+  const files = DriveApp.searchFiles("title contains '對帳單' and mimeType = 'application/pdf' and 'me' in owners and trashed = false");
+  let closed = 0;
+  while (files.hasNext()) {
+    const file = files.next();
+    if (!/^.+_\d{4}年\d{1,2}月_對帳單\.pdf$/.test(file.getName())) continue;
+    if (props.getProperty(STATEMENT_PDF_PROP_PREFIX + file.getId())) continue; // 仍在有效期內，交由排程處理
+    if (file.getSharingAccess() === DriveApp.Access.PRIVATE) continue;
+    file.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.VIEW);
+    closed++;
+  }
+  console.log("✅ 已關閉 " + closed + " 份舊對帳單的公開連結");
+}
+
+/**
  * A. 查詢店家「今天是否有營業 / 休息」
  */
-function queryCustomerBusinessStatus(ss, customerName, todayStr, timeZone) {
+function queryCustomerBusinessStatus(ss, customerName, todayStr, timeZone, lineUser) {
   if (!customerName) return "請輸入要查詢的店家名稱（例如：誠石今天有營業嗎？）";
 
   const custData = getLineCustomersIndex(ss);
@@ -9415,7 +9612,7 @@ function queryCustomerBusinessStatus(ss, customerName, todayStr, timeZone) {
 
   // 同時檢查今天是否有訂單（走快取輕量訂單索引，不重算歷史單價）
   const cLower = cName.toLowerCase();
-  const todayOrders = getOrdersForTargetDateFast(ss, todayStr).filter(o =>
+  const todayOrders = filterOrdersForLineUser_(getOrdersForTargetDateFast(ss, todayStr), lineUser).filter(o =>
     o.customerName && (o.customerName.toLowerCase().includes(cLower) || cLower.includes(o.customerName.toLowerCase()))
   );
 
@@ -9440,7 +9637,7 @@ function queryCustomerBusinessStatus(ss, customerName, todayStr, timeZone) {
   if (todayOrders.length > 0) {
     reply += `📦 今日叫貨：本日已有 ${todayOrders.length} 筆訂單配送中。\n`;
   } else {
-    reply += `ℹ️ 今日叫貨：本日目前尚無叫貨紀錄。\n`;
+    reply += `ℹ️ 今日叫貨：本日目前尚無叫貨紀錄。${getLineScopeNote_(lineUser)}\n`;
   }
 
   return reply;
@@ -9498,16 +9695,16 @@ function queryCustomerHolidayInfo(ss, customerName, todayStr, timeZone) {
 /**
  * C. 專門查詢司機「今天送去了嗎 / 配送進度」
  */
-function queryDeliveryStatusOnly(ss, customerName, todayStr) {
+function queryDeliveryStatusOnly(ss, customerName, todayStr, lineUser) {
   if (!customerName) return "請輸入要查詢的店家名稱（例如：誠石今天有去嗎？）";
 
   const qLower = customerName.toLowerCase();
-  const matchedOrders = getOrdersForTargetDateFast(ss, todayStr).filter(o =>
+  const matchedOrders = filterOrdersForLineUser_(getOrdersForTargetDateFast(ss, todayStr), lineUser).filter(o =>
     o.customerName && (o.customerName.toLowerCase().includes(qLower) || qLower.includes(o.customerName.toLowerCase()))
   );
 
   if (matchedOrders.length === 0) {
-    return `⚪【${customerName}】\n📅 日期：${todayStr}\nℹ️ 本日無該店家的配送單，司機今天無排定配送行程。`;
+    return `⚪【${customerName}】\n📅 日期：${todayStr}\nℹ️ 本日無該店家的配送單，司機今天無排定配送行程。${getLineScopeNote_(lineUser)}`;
   }
 
   const primaryCustomer = matchedOrders[0].customerName;
@@ -9539,7 +9736,7 @@ function queryDeliveryStatusOnly(ss, customerName, todayStr) {
 /**
  * D. 查詢「店家完整總覽資料」（純店名或查店家時觸發）
  */
-function queryCustomerProfileOverview(ss, customerName, todayStr, timeZone) {
+function queryCustomerProfileOverview(ss, customerName, todayStr, timeZone, lineUser) {
   if (!customerName) return "請輸入要查詢的店家名稱（例如：誠石）";
 
   const qLower = customerName.toLowerCase();
@@ -9548,7 +9745,7 @@ function queryCustomerProfileOverview(ss, customerName, todayStr, timeZone) {
     c.name && (c.name.toLowerCase().includes(qLower) || qLower.includes(c.name.toLowerCase()))
   );
 
-  const todayOrders = getOrdersForTargetDateFast(ss, todayStr).filter(o =>
+  const todayOrders = filterOrdersForLineUser_(getOrdersForTargetDateFast(ss, todayStr), lineUser).filter(o =>
     o.customerName && (o.customerName.toLowerCase().includes(qLower) || qLower.includes(o.customerName.toLowerCase()))
   );
 
@@ -9587,7 +9784,7 @@ function queryCustomerProfileOverview(ss, customerName, todayStr, timeZone) {
              `🚚 配送趟次：${todayOrders[0].trip || '未排趟'}\n` +
              `📋 訂購品項：\n${itemsSummary}`;
   } else {
-    reply += `📦 今日訂單：本日尚無叫貨紀錄。`;
+    reply += `📦 今日訂單：本日尚無叫貨紀錄。${getLineScopeNote_(lineUser)}`;
   }
 
   return reply;
@@ -9596,10 +9793,10 @@ function queryCustomerProfileOverview(ss, customerName, todayStr, timeZone) {
 /**
  * 1. 查詢今日訂單與配送狀態
  */
-function queryTodayOrderStatus(ss, customerName, todayStr) {
+function queryTodayOrderStatus(ss, customerName, todayStr, lineUser) {
   if (!customerName) return "請輸入要查詢的店家名稱（例如：誠石去了嗎？）";
   
-  const allOrders = getAllOrdersFromSheet(ss);
+  const allOrders = filterOrdersForLineUser_(getAllOrdersFromSheet(ss), lineUser);
   const matchedOrders = allOrders.filter(o => 
     o.deliveryDate === todayStr && 
     (o.customerName.toLowerCase().includes(customerName.toLowerCase()) || customerName.toLowerCase().includes(o.customerName.toLowerCase()))
@@ -9608,7 +9805,7 @@ function queryTodayOrderStatus(ss, customerName, todayStr) {
   if (matchedOrders.length === 0) {
     return `⚪【${customerName} - 今日無訂單】\n\n` +
            `📅 查詢日期：${todayStr}\n` +
-           `ℹ️ 系統中本日尚無該店家的叫貨紀錄。`;
+           `ℹ️ 系統中本日尚無該店家的叫貨紀錄。${getLineScopeNote_(lineUser)}`;
   }
 
   const primaryCustomer = matchedOrders[0].customerName;
@@ -9664,17 +9861,17 @@ function queryTodayOrderStatus(ss, customerName, todayStr) {
 /**
  * 2. 查詢指定日期的訂單明細與總量
  */
-function queryDateOrders(ss, customerName, targetDateStr, displayDateStr) {
+function queryDateOrders(ss, customerName, targetDateStr, displayDateStr, lineUser) {
   if (!customerName) return "請提供店家名稱與日期（例如：誠石 5/30 訂了多少？）";
 
-  const allOrders = getAllOrdersFromSheet(ss);
+  const allOrders = filterOrdersForLineUser_(getAllOrdersFromSheet(ss), lineUser);
   const matchedOrders = allOrders.filter(o => 
     o.deliveryDate === targetDateStr && 
     (o.customerName.toLowerCase().includes(customerName.toLowerCase()) || customerName.toLowerCase().includes(o.customerName.toLowerCase()))
   );
 
   if (matchedOrders.length === 0) {
-    return `⚪【${customerName}】在 ${displayDateStr} (${targetDateStr}) 無訂單紀錄。`;
+    return `⚪【${customerName}】在 ${displayDateStr} (${targetDateStr}) 無訂單紀錄。${getLineScopeNote_(lineUser)}`;
   }
 
   const primaryCustomer = matchedOrders[0].customerName;
@@ -9711,11 +9908,14 @@ function queryDateOrders(ss, customerName, targetDateStr, displayDateStr) {
 /**
  * 3. 查詢指定月份的累積貨款與出貨天數
  */
-function queryMonthlyBill(ss, customerName, monthNum, yearStr) {
+function queryMonthlyBill(ss, customerName, monthNum, yearStr, lineUser) {
+  if (!lineUser || !hasPermission(lineUser.role, 'view_finance')) {
+    return "🔒 權限不足：您沒有查詢帳款的權限，請洽管理員。";
+  }
   if (!customerName) return "請輸入店家名稱（例如：誠石 5月貨款）";
 
   const monthPrefix = `${yearStr}-${String(monthNum).padStart(2, '0')}`;
-  const allOrders = getAllOrdersFromSheet(ss);
+  const allOrders = filterOrdersForLineUser_(getAllOrdersFromSheet(ss), lineUser);
 
   const matchedOrders = allOrders.filter(o => 
     o.deliveryDate && o.deliveryDate.startsWith(monthPrefix) &&
@@ -9759,11 +9959,14 @@ function queryMonthlyBill(ss, customerName, monthNum, yearStr) {
 /**
  * 4. 產生月對帳單 PDF 並建立 Google Drive 下載連結
  */
-function generateMonthlyStatementPDF(ss, customerName, monthNum, yearStr) {
+function generateMonthlyStatementPDF(ss, customerName, monthNum, yearStr, lineUser) {
+  if (!lineUser || !hasPermission(lineUser.role, 'view_finance')) {
+    return "🔒 權限不足：您沒有查詢帳款的權限，請洽管理員。";
+  }
   if (!customerName) return "請輸入店家名稱（例如：誠石 5月報表）";
 
   const monthPrefix = `${yearStr}-${String(monthNum).padStart(2, '0')}`;
-  const allOrders = getAllOrdersFromSheet(ss);
+  const allOrders = filterOrdersForLineUser_(getAllOrdersFromSheet(ss), lineUser);
 
   const matchedOrders = allOrders.filter(o => 
     o.deliveryDate && o.deliveryDate.startsWith(monthPrefix) &&
@@ -9857,11 +10060,18 @@ function generateMonthlyStatementPDF(ss, customerName, monthNum, yearStr) {
   `;
 
   try {
+    // 先確定到期關閉機制可用，才產生可分享的檔案（失敗時不產生，避免連結永久公開）
+    ensureStatementPdfCleanupTrigger_();
+
     const blob = Utilities.newBlob(htmlContent, 'text/html', `${primaryCustomer}_${yearStr}年${monthNum}月_對帳單.html`).getAs('application/pdf');
     blob.setName(`${primaryCustomer}_${yearStr}年${monthNum}月_對帳單.pdf`);
     
     // 儲存至 Drive 根目錄
     const pdfFile = DriveApp.createFile(blob);
+    PropertiesService.getScriptProperties().setProperty(
+      STATEMENT_PDF_PROP_PREFIX + pdfFile.getId(),
+      String(Date.now() + STATEMENT_PDF_SHARE_HOURS * 60 * 60 * 1000)
+    );
     pdfFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
     const pdfUrl = pdfFile.getUrl();
 
@@ -9870,7 +10080,7 @@ function generateMonthlyStatementPDF(ss, customerName, monthNum, yearStr) {
            `📦 總出貨筆數：${matchedOrders.length} 筆 (${totalQty} 斤)\n` +
            `💰 應收總額：$${totalAmount.toLocaleString()} 元\n` +
            `━━━━━━━━━━━━━━\n` +
-           `📥 點擊下方連結線上檢視或下載列印：\n${pdfUrl}`;
+           `📥 點擊下方連結線上檢視或下載列印（連結約 ${STATEMENT_PDF_SHARE_HOURS} 小時後失效）：\n${pdfUrl}`;
   } catch (err) {
     console.error("PDF generation failed: " + err.toString());
     return `❌ 產生 PDF 失敗：${err.message || String(err)}`;
@@ -10198,39 +10408,147 @@ function getSystemLogs(limitOrOptions) {
   return logs;
 }
 
-function cleanupOldLogs() {
+function pruneLogSheetOlderThan_(sheet, daysToKeep, maxProcess) {
+  if (!sheet) return 0;
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= 1) return 0;
+
+  const cutoffDate = new Date();
+  cutoffDate.setDate(cutoffDate.getDate() - daysToKeep);
+  const cutoffTs = cutoffDate.getTime();
+
+  const values = sheet.getRange(2, 1, Math.min(lastRow - 1, maxProcess), 1).getValues();
+  let deleteCount = 0;
+  for (let i = 0; i < values.length; i++) {
+    const raw = values[i][0];
+    const cellTs = raw instanceof Date
+      ? raw.getTime()
+      : new Date(String(raw || '').replace(/-/g, '/')).getTime();
+    if (!isNaN(cellTs) && cellTs < cutoffTs) {
+      deleteCount++;
+    } else {
+      break; // 依時間寫入，遇到第一個未過期列即停止
+    }
+  }
+
+  if (deleteCount > 0) {
+    sheet.deleteRows(2, deleteCount);
+  }
+  return deleteCount;
+}
+
+function cleanupOldLogs(daysToKeep) {
+  const retentionDays = Number(daysToKeep) > 0 ? Number(daysToKeep) : 30;
+  const maxProcess = 1000; // 每張表單次最多清理 1000 筆避免逾時
   const lock = LockService.getScriptLock();
   try {
-    lock.waitLock(30000); // 允許等待較長時間
-    const sheet = getSystemLogSheet();
-    const lastRow = sheet.getLastRow();
-    if (lastRow <= 1) return;
-    
-    // 設定刪除期限為 30 天前
-    const cutoffDate = new Date();
-    cutoffDate.setDate(cutoffDate.getDate() - 30);
-    const cutoffTs = cutoffDate.getTime();
-    
-    const maxProcess = 1000; // 一次最多檢查 1000 筆避免逾時
-    const values = sheet.getRange(2, 1, Math.min(lastRow - 1, maxProcess), 1).getValues();
-    
-    let deleteCount = 0;
-    for (let i = 0; i < values.length; i++) {
-       const cellTimeStr = String(values[i][0]).replace(/-/g, '/');
-       const cellDate = new Date(cellTimeStr);
-       if (!isNaN(cellDate.getTime()) && cellDate.getTime() < cutoffTs) {
-         deleteCount++;
-       } else {
-         break; // 因為是按時間寫入的，遇到第一個比較新的就可以停了
-       }
+    lock.waitLock(30000);
+    const sysSheet = getSystemLogSheet();
+    const traceSheet = SS.getSheetByName("執行日誌") || SS.getSheetByName("TraceLogs");
+
+    const sysDeleted = pruneLogSheetOlderThan_(sysSheet, retentionDays, maxProcess);
+    const traceDeleted = pruneLogSheetOlderThan_(traceSheet, retentionDays, maxProcess);
+
+    if (sysDeleted > 0 || traceDeleted > 0) {
+      console.log(`cleanupOldLogs: 刪除系統日誌 ${sysDeleted} 筆、執行日誌 ${traceDeleted} 筆（保留 ${retentionDays} 天）`);
     }
-    
-    if (deleteCount > 0) {
-      sheet.deleteRows(2, deleteCount);
-      console.log(`cleanupOldLogs: 刪除了 ${deleteCount} 筆超過 30 天的系統日誌`);
-    }
-  } catch(e) {
+    return { sysDeleted, traceDeleted };
+  } catch (e) {
     console.error("cleanupOldLogs error", e);
+    return { sysDeleted: 0, traceDeleted: 0, error: String(e) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * 將超過保留天數（預設 90 天）的歷史訂單安全歸檔至 Orders_Archive，避免 Orders 突破 5,000 列上限。
+ * 流程：先完整寫入 Orders_Archive 並 flush()，確認備份成功後才由下往上刪除 Orders 舊列。
+ */
+function archiveOldOrders(daysToKeep) {
+  const retentionDays = Number(daysToKeep) > 0 ? Number(daysToKeep) : 90;
+  const maxArchiveRows = 1000; // 單次最多歸檔 1000 列避免 GAS 超時
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(30000);
+    const ordersSheet = getSheets().ORDERS;
+    const lastRow = ordersSheet.getLastRow();
+    const lastCol = ordersSheet.getLastColumn();
+    if (lastRow <= 1 || lastCol <= 0) return { archivedCount: 0 };
+
+    const tz = (typeof SS !== 'undefined' && SS && SS.getSpreadsheetTimeZone)
+      ? (SS.getSpreadsheetTimeZone() || "Asia/Taipei")
+      : "Asia/Taipei";
+    const cutoffDate = new Date();
+    cutoffDate.setDate(cutoffDate.getDate() - retentionDays);
+    const cutoffStr = Utilities.formatDate(cutoffDate, tz, "yyyyMMdd");
+
+    const allValues = ordersSheet.getRange(1, 1, lastRow, lastCol).getValues();
+    const headers = allValues[0];
+    let dateColIdx = headers.findIndex(h => ["DeliveryDate", "deliveryDate", "配送日期"].includes(String(h || '').trim()));
+    if (dateColIdx === -1) dateColIdx = 3; // 預設 D 欄
+
+    const toArchiveRows = [];
+    const rowNumbersToDelete = [];
+
+    for (let i = 1; i < allValues.length; i++) {
+      if (toArchiveRows.length >= maxArchiveRows) break;
+      const rawDate = allValues[i][dateColIdx];
+      let dStr = '';
+      if (rawDate instanceof Date) {
+        dStr = Utilities.formatDate(rawDate, tz, "yyyyMMdd");
+      } else if (rawDate) {
+        const cleaned = String(rawDate).trim().split(/\s+/)[0].split('T')[0].replace(/[\/.]/g, '-');
+        const parts = cleaned.split('-');
+        if (parts.length === 3) {
+          let y = parts[0];
+          if (y.length === 2) y = "20" + y;
+          if (y.length === 3 && parseInt(y, 10) < 1900) y = String(parseInt(y, 10) + 1911);
+          dStr = y + parts[1].padStart(2, '0') + parts[2].padStart(2, '0');
+        }
+      }
+      // 僅歸檔格式合法且明確早於 cutoffStr 的歷史列
+      if (/^\d{8}$/.test(dStr) && dStr < cutoffStr) {
+        toArchiveRows.push(allValues[i].slice());
+        rowNumbersToDelete.push(i + 1);
+      }
+    }
+
+    if (toArchiveRows.length === 0) return { archivedCount: 0, cutoffStr };
+
+    let archiveSheet = SS.getSheetByName("Orders_Archive");
+    if (!archiveSheet) {
+      archiveSheet = SS.insertSheet("Orders_Archive");
+      archiveSheet.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight("bold");
+      archiveSheet.setFrozenRows(1);
+    } else if (archiveSheet.getLastRow() === 0) {
+      archiveSheet.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight("bold");
+      archiveSheet.setFrozenRows(1);
+    }
+
+    const archiveStartRow = archiveSheet.getLastRow() + 1;
+    normalizeOrdersTimeRange_(archiveSheet, archiveStartRow, toArchiveRows);
+    safeSetValues(archiveSheet, archiveStartRow, 1, toArchiveRows);
+    SpreadsheetApp.flush(); // 確認已寫入歸檔分頁才刪除原表資料
+
+    // 由下往上合併連續列區塊刪除，避免列號位移
+    let endIdx = rowNumbersToDelete.length - 1;
+    for (let i = rowNumbersToDelete.length - 2; i >= -1; i--) {
+      const isContiguous = i >= 0 && rowNumbersToDelete[i] === rowNumbersToDelete[i + 1] - 1;
+      if (!isContiguous) {
+        const startRow = rowNumbersToDelete[i + 1];
+        const delCount = rowNumbersToDelete[endIdx] - startRow + 1;
+        ordersSheet.deleteRows(startRow, delCount);
+        endIdx = i;
+      }
+    }
+
+    invalidateLineCaches({ orders: true });
+    console.log(`archiveOldOrders: 已歸檔 ${toArchiveRows.length} 列（早於 ${cutoffStr}）至 Orders_Archive`);
+    return { archivedCount: toArchiveRows.length, cutoffStr };
+  } catch (e) {
+    console.error("archiveOldOrders error", e);
+    return { archivedCount: 0, error: String(e) };
   } finally {
     lock.releaseLock();
   }
@@ -10361,7 +10679,7 @@ function verifyToken(token) {
   return verifyTokenAndGetPayload(token);
 }
 
-function verifyTokenAndGetPayload(token, fallbackKey) {
+function verifyTokenAndGetPayload(token) {
   try {
     if (!token) return null;
     const parts = token.split('.');
@@ -10370,24 +10688,9 @@ function verifyTokenAndGetPayload(token, fallbackKey) {
     // 1. 使用伺服器獨立 256-bit 高強度密鑰驗證簽章
     const secret = getJwtSecret();
     const signature = Utilities.computeHmacSha256Signature(parts[0] + "." + parts[1], secret);
-    let valid = (parts[2] === Utilities.base64EncodeWebSafe(signature));
-    
-    // 2. 平滑過渡相容：若新密鑰驗證未過，且有舊密鑰（或傳入 fallbackKey），嘗試驗證舊版以資料庫密碼簽發的 Token
-    if (!valid) {
-      const legacyKey = fallbackKey || (function() {
-        try {
-          const cfg = SS.getSheetByName("Config");
-          return cfg ? String(cfg.getRange("B1").getDisplayValue()).trim() : null;
-        } catch(e) { return null; }
-      })();
-      if (legacyKey) {
-        const legacySig = Utilities.computeHmacSha256Signature(parts[0] + "." + parts[1], legacyKey);
-        if (parts[2] === Utilities.base64EncodeWebSafe(legacySig)) {
-          valid = true;
-        }
-      }
-    }
+    const valid = (parts[2] === Utilities.base64EncodeWebSafe(signature));
 
+    // 2. 只接受伺服器密鑰簽發的 Token（不可再以管理員密碼等低強度字串驗章，否則猜到密碼即可偽造任意身分）
     if (!valid) return null;
     
     // 3. 驗證是否過期
@@ -10702,8 +11005,8 @@ function handleSaveUser(data, currentUser) {
       return { success: false, error: "無效的角色代碼，僅允許 admin / manager / staff" };
     }
     const pwd = String(data.password || '');
-    if (pwd.length < 4) {
-      return { success: false, error: "初始密碼長度至少需 4 碼" };
+    if (pwd.length < MIN_PASSWORD_LENGTH) {
+      return { success: false, error: `初始密碼長度至少需 ${MIN_PASSWORD_LENGTH} 碼` };
     }
     const newLineId = String(data.line_user_id || data.lineUserId || '').trim();
     const dupOwner = isDuplicateLineId_(newLineId, -1);
@@ -10815,8 +11118,8 @@ function handleSaveUser(data, currentUser) {
     }));
   } else if (actionType === 'RESET_PASSWORD') {
     const newPwd = String(data.newPassword || '');
-    if (newPwd.length < 4) {
-      return { success: false, error: "新密碼長度至少需 4 碼" };
+    if (newPwd.length < MIN_PASSWORD_LENGTH) {
+      return { success: false, error: `新密碼長度至少需 ${MIN_PASSWORD_LENGTH} 碼` };
     }
     const salt = Utilities.getUuid().substring(0, 8);
     const hash = hashPassword(newPwd, salt);
@@ -11537,6 +11840,40 @@ function setupNotificationTrigger() {
 }
 
 /**
+ * 每日維護排程：自動歸檔超過 90 天的訂單至 Orders_Archive，並清理超過 30 天的系統與執行日誌
+ */
+function runDailyMaintenance() {
+  const archiveRes = archiveOldOrders(90);
+  const logRes = cleanupOldLogs(30);
+  if ((archiveRes && archiveRes.archivedCount > 0) || (logRes && (logRes.sysDeleted > 0 || logRes.traceDeleted > 0))) {
+    writeSystemLog("DAILY_MAINTENANCE", "每日維護（歸檔與日誌修剪）", JSON.stringify({
+      archivedOrders: archiveRes ? archiveRes.archivedCount : 0,
+      deletedSystemLogs: logRes ? logRes.sysDeleted : 0,
+      deletedTraceLogs: logRes ? logRes.traceDeleted : 0
+    }));
+  }
+}
+
+function setupMaintenanceTriggers() {
+  const functionName = 'runDailyMaintenance';
+  const triggers = ScriptApp.getProjectTriggers();
+  triggers.forEach(trigger => {
+    if (trigger.getHandlerFunction() === functionName) {
+      ScriptApp.deleteTrigger(trigger);
+    }
+  });
+
+  ScriptApp.newTrigger(functionName)
+    .timeBased()
+    .everyDays(1)
+    .inTimezone(SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone() || "Asia/Taipei")
+    .atHour(4) // 每天凌晨 04:00 ~ 05:00 執行
+    .create();
+
+  console.log("✅ 維護排程觸發器已建立：每天凌晨 04:00 - 05:00 自動歸檔舊訂單並清理舊日誌");
+}
+
+/**
  * ⏰ 每 5 分鐘自動巡檢一次剛搬移或寫入的訂單，補齊空缺的單價、小計與配送時間
  */
 function scheduledBackfillMovedOrderPrices() {
@@ -11712,7 +12049,7 @@ function testLineBotQuery() {
   const testInput = "誠石去了嗎？"; // 您可以更換成您試算表裡真實存在的店家名稱測試
   console.log(`\n💬 模擬 LINE 使用者傳送：「${testInput}」`);
   
-  const reply = processLineOrderQuery(testInput);
+  const reply = processLineOrderQuery(testInput, false, false, { userId: "admin", name: "編輯器測試", role: "admin", isActive: true });
   console.log("🤖 系統回覆內容如下：\n" + reply);
 }
 

@@ -13,7 +13,7 @@ import {
   Users,
   FileText
 } from 'lucide-react';
-import EmojiPicker from 'emoji-picker-react';
+const EmojiPicker = React.lazy(() => import('emoji-picker-react'));
 import {
   ReminderRule,
   ReminderDateMode,
@@ -1098,14 +1098,16 @@ export const RuleBuilder: React.FC<RuleBuilderProps> = ({
                   <Smile className="w-5 h-5" />
                 </button>
                 {showEmojiPicker && (
-                  <div className="absolute right-0 bottom-full mb-2 z-50 shadow-2xl rounded-lg" ref={emojiPickerRef}>
-                    <EmojiPicker
-                      onEmojiClick={(emojiData: any) =>
-                        updateRule({ customMessage: (rule.customMessage || '') + emojiData.emoji })
-                      }
-                      width={280}
-                      height={360}
-                    />
+                  <div className="absolute right-0 bottom-full mb-2 z-50 shadow-2xl rounded-lg bg-white" ref={emojiPickerRef}>
+                    <React.Suspense fallback={<div className="w-[280px] h-[120px] flex items-center justify-center text-xs text-slate-400">載入表情符號中...</div>}>
+                      <EmojiPicker
+                        onEmojiClick={(emojiData: any) =>
+                          updateRule({ customMessage: (rule.customMessage || '') + emojiData.emoji })
+                        }
+                        width={280}
+                        height={360}
+                      />
+                    </React.Suspense>
                   </div>
                 )}
               </div>

@@ -93,7 +93,7 @@ export const SettingsModal: React.FC<{
 
   const handlePasswordSubmit = async () => {
     if (!oldPassword) { showToast('請輸入原密碼', 'warning'); return; }
-    if (newPassword.length < 4) { showToast('新密碼長度請至少輸入 4 碼', 'warning'); return; }
+    if (newPassword.length < 8) { showToast('新密碼長度請至少輸入 8 碼', 'warning'); return; }
     setSaveStatus('loading');
     try {
       const success = await onSavePassword(oldPassword, newPassword);
@@ -270,7 +270,7 @@ export const SettingsModal: React.FC<{
               >
                 <div className="bg-morandi-oatmeal/50 p-5 rounded-[24px] border border-slate-100 space-y-3">
                   <p className="text-xs text-morandi-charcoal/80 mb-2 font-bold leading-relaxed tracking-wide">
-                    若您因為放大系統字體導致畫面空間壓縮，可選擇「長輩舒適模式」來縮減元件間距，增加操作空間。
+                    開啟「長輩舒適模式」可適度放大細小文字、提高對比度並保留寬裕好點的按鈕與「建立訂單」大膠囊鈕（不會擠壞排版）。
                   </p>
                   <div className="flex flex-col gap-2">
                     <label className="flex items-center gap-3 p-3 bg-white rounded-xl border border-slate-200 cursor-pointer hover:border-morandi-blue transition-colors">
@@ -285,7 +285,7 @@ export const SettingsModal: React.FC<{
                       <input type="radio" name="layoutMode" value="compact" checked={layoutMode === 'compact'} onChange={() => onLayoutModeChange?.('compact')} className="w-4 h-4 text-morandi-blue" />
                       <div className="flex flex-col">
                         <span className="text-sm font-bold text-slate-700">長輩舒適模式</span>
-                        <span className="text-[10px] text-gray-500 font-medium">縮減留白，保留大字體</span>
+                        <span className="text-[10px] text-gray-500 font-medium">大字清晰、高對比、寬裕好點擊</span>
                       </div>
                     </label>
                   </div>

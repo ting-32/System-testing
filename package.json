@@ -7,27 +7,27 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "gas:prepare": "node scripts/sync-gas.mjs",
+    "gas:push": "node scripts/sync-gas.mjs && npx @google/clasp push --force",
+    "gas:deploy": "node scripts/sync-gas.mjs && npx @google/clasp push --force && npx @google/clasp deploy --description \"Auto deploy\""
   },
   "dependencies": {
     "@google/genai": "^1.43.0",
     "@line/liff": "^2.32.0",
+    "@tailwindcss/vite": "^4.3.5",
     "emoji-picker-react": "^4.19.1",
     "firebase": "^12.14.0",
     "framer-motion": "11.18.2",
     "localforage": "^1.10.0",
-    "lodash": "^4.18.1",
     "lucide-react": "^0.563.0",
-    "path": "^0.12.7",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
-    "react-virtuoso": "^4.18.7",
     "recharts": "^3.8.1",
-    "url": "^0.11.4",
+    "tailwindcss": "^4.3.5",
     "zustand": "^5.0.11"
   },
   "devDependencies": {
-    "@types/lodash": "^4.17.24",
     "@types/node": "^22.14.0",
     "@vitejs/plugin-react": "^5.1.4",
     "typescript": "~5.8.2",

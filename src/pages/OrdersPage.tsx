@@ -12,7 +12,9 @@ import { containerVariants, itemVariants, buttonTap, buttonHover, triggerHaptic,
 import { SwipeableOrderCard } from '../components/SwipeableOrderCard';
 import { DatePickerModal } from '../components/DatePickerModal';
 import { CustomerProfileDrawer } from '../components/CustomerProfileDrawer';
-import { CustomerReportModal } from '../components/CustomerReportModal';
+const CustomerReportModal = React.lazy(() =>
+  import('../components/CustomerReportModal').then(m => ({ default: m.CustomerReportModal }))
+);
 import { VoiceInputModal } from '../components/VoiceInputModal';
 import { CustomerPicker } from '../components/CustomerPicker';
 import { ProductPicker } from '../components/ProductPicker';
@@ -239,8 +241,8 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 
   return (
     <>
-      <div className="space-y-6 relative">
-        <div className="sticky top-0 z-30 bg-morandi-oatmeal py-2 space-y-2 px-1 mb-2 shadow-sm rounded-b-[20px] pb-3">
+      <div className="space-y-6 relative" data-compact-scope="orders-page">
+        <div className="sticky top-0 z-30 bg-morandi-oatmeal py-2 space-y-2 px-1 mb-2 shadow-sm rounded-b-[20px] pb-3" data-compact-scope="orders-toolbar">
            {/* Row 1: Date + Primary Actions */}
            <motion.div 
              initial={false}
@@ -524,7 +526,9 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
         <CustomerProfileDrawer isOpen={true} onClose={() => setViewingCustomerProfile(null)} customerName={viewingCustomerProfile} customers={customers} orders={orders} products={products} onCreateOrder={(c) => { handleCreateOrderFromCustomer(c); setActiveTab('orders'); }} onOpenReport={setViewingCustomerReport} />
       )}
       {viewingCustomerReport && (
-        <CustomerReportModal isOpen={true} onClose={() => setViewingCustomerReport(null)} customerName={viewingCustomerReport} customers={customers} orders={orders} products={products} />
+        <React.Suspense fallback={null}>
+          <CustomerReportModal isOpen={true} onClose={() => setViewingCustomerReport(null)} customerName={viewingCustomerReport} customers={customers} orders={orders} products={products} />
+        </React.Suspense>
       )}
 
       {/* --- Global Loading Overlay for Voice Processing --- */}

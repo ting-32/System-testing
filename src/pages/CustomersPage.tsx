@@ -10,7 +10,9 @@ import {
 } from '../constants';
 import { CustomerProfileDrawer } from '../components/CustomerProfileDrawer';
 import { getAuthToken } from '../utils/authStorage';
-import { CustomerReportModal } from '../components/CustomerReportModal';
+const CustomerReportModal = React.lazy(() =>
+  import('../components/CustomerReportModal').then(m => ({ default: m.CustomerReportModal }))
+);
 import { HolidayCalendar } from '../components/HolidayCalendar';
 import { ProductPicker } from '../components/ProductPicker';
 import { fetchWithRetry } from '../utils/fetchUtils';
@@ -311,14 +313,16 @@ return (
 
       {/* Report Modal */}
       {viewingCustomerReport && (
-        <CustomerReportModal
-          isOpen={true}
-          onClose={() => setViewingCustomerReport(null)}
-          customerName={viewingCustomerReport}
-          customers={customers}
-          orders={orders}
-          products={products}
-        />
+        <React.Suspense fallback={null}>
+          <CustomerReportModal
+            isOpen={true}
+            onClose={() => setViewingCustomerReport(null)}
+            customerName={viewingCustomerReport}
+            customers={customers}
+            orders={orders}
+            products={products}
+          />
+        </React.Suspense>
       )}
 
       {/* Customer Form Modal logic has been moved to GlobalModals */}

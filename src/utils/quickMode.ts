@@ -1,5 +1,3 @@
-import { setResolvedGasUrl } from './authStorage';
-
 export type QuickModeAction = 'status' | 'edit' | 'holiday' | 'delete' | 'create';
 export type QuickModeScope = 'orders' | 'holiday' | null;
 
@@ -8,7 +6,6 @@ export interface QuickModeConfig {
   quick: QuickModeScope;
   action: QuickModeAction;
   liffId: string;
-  gasUrlOverride: string;
 }
 
 /**
@@ -21,7 +18,6 @@ export function parseQuickModeConfig(): QuickModeConfig {
       quick: null,
       action: 'status',
       liffId: '',
-      gasUrlOverride: '',
     };
   }
 
@@ -44,7 +40,7 @@ export function parseQuickModeConfig(): QuickModeConfig {
   const quickRaw = pickParam('quick').toLowerCase();
   const actionRaw = pickParam('action').toLowerCase();
   const liffIdParam = pickParam('liffId') || pickParam('liff_id');
-  const gasOverride = pickParam('gas') || pickParam('gasUrl');
+  // 注意：不可從網址參數接受後端位址，否則惡意連結可把帳密與 Token 導向他人伺服器
 
   const envLiffId = String((import.meta as any).env?.VITE_LIFF_ID || '').trim();
   const storedLiffId = (localStorage.getItem('nm_liff_id') || '').trim();
@@ -53,12 +49,6 @@ export function parseQuickModeConfig(): QuickModeConfig {
   if (liffIdParam) {
     try {
       localStorage.setItem('nm_liff_id', liffIdParam);
-    } catch {}
-  }
-
-  if (gasOverride && gasOverride.startsWith('https://')) {
-    try {
-      setResolvedGasUrl(gasOverride);
     } catch {}
   }
 
@@ -79,7 +69,6 @@ export function parseQuickModeConfig(): QuickModeConfig {
     quick: validQuick || (isQuickMode ? 'orders' : null),
     action,
     liffId: resolvedLiffId,
-    gasUrlOverride: gasOverride,
   };
 }
 
