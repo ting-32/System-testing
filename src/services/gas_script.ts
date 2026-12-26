@@ -426,6 +426,7 @@ function doPost(e) {
         break;
       case "createOrder":
         result = createOrder(params.data);
+        if (result && result.duplicate) break; // 逾時重送：訂單先前已建立，不重複記錄
         writeSystemLog("CREATE_ORDER", params.data.customerName || "未知", JSON.stringify({
           operator: tokenPayload ? tokenPayload.name : '未知',
           role: tokenPayload ? tokenPayload.role : '',
@@ -1988,12 +1989,41 @@ function checkVersionConflict(currentLastUpdated, originalLastUpdated) {
   }
 }
 
+/**
+ * 依訂單 ID 查詢是否已存在（含已刪除的列，避免延遲的重送讓已刪除訂單復活）
+ */
+function findExistingOrderVersion_(sheet, orderId) {
+  const targetId = String(orderId || '').trim();
+  const lastRow = sheet.getLastRow();
+  if (!targetId || lastRow <= 1) return null;
+
+  const ids = sheet.getRange(2, 2, lastRow - 1, 1).getValues();
+  const idx = ids.findIndex(r => String(r[0]).trim() === targetId);
+  if (idx === -1) return null;
+
+  const lastCol = sheet.getLastColumn();
+  const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(h => String(h || '').trim());
+  const row = sheet.getRange(idx + 2, 1, 1, lastCol).getValues()[0];
+  const versionIdx = headers.indexOf("Version");
+  const updatedIdx = headers.indexOf("LastUpdated");
+  return {
+    version: (versionIdx !== -1 && Number(row[versionIdx])) || 1,
+    lastUpdated: updatedIdx !== -1 ? String(row[updatedIdx] || '') : ''
+  };
+}
+
 function createOrder(orderData) {
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(15000);
     const sheet = getSheets().ORDERS;
     
+    // 冪等檢查：前端逾時會以相同訂單 ID 重送，已存在就回傳既有結果，不可重複寫入
+    const existing = findExistingOrderVersion_(sheet, orderData.id);
+    if (existing) {
+      return { lastUpdated: existing.lastUpdated, version: existing.version, duplicate: true };
+    }
+
     // Ensure we have enough columns and headers
     const headerMap = ensureHeadersBatch(sheet, ["LastUpdated", "Trip", "資料來源", "Version", "單價", "小計"]);
     const lastUpdatedColIdx = headerMap["LastUpdated"];
@@ -2012,13 +2042,14 @@ function createOrder(orderData) {
     const lastUpdatedTs = String(new Date().getTime()); // Unix timestamp for robust syncing
     const custNameTrimmed = String(orderData.customerName || "").trim();
 
+    // 訂單層的單價／小計是「第一項單價」與「整單總額」，只有單一品項時才等同該品項的價格
+    const hasNumber_ = v => v !== undefined && v !== null && v !== "" && !isNaN(Number(v));
+    const isSingleItem = (orderData.items || []).length === 1;
+
     let prodMap = null;
     let custInfo = null;
     const needsFallbackLookup = !String(orderData.deliveryTime || "").trim() || (orderData.items || []).some(item => {
-      const hasPrice = item.unitPrice !== undefined && item.unitPrice !== null && item.unitPrice !== "" && !isNaN(Number(item.unitPrice));
-      const hasOrderPrice = orderData.unitPrice !== undefined && orderData.unitPrice !== null && orderData.unitPrice !== "" && !isNaN(Number(orderData.unitPrice));
-      const hasSubtotal = item.subtotal !== undefined && item.subtotal !== null && item.subtotal !== "" && !isNaN(Number(item.subtotal));
-      return !(hasPrice || hasOrderPrice) || !hasSubtotal;
+      return !hasNumber_(item.unitPrice) && !(isSingleItem && Number(orderData.unitPrice) > 0);
     });
     if (needsFallbackLookup && custNameTrimmed) {
       const allSheets = SS.getSheets();
@@ -2035,12 +2066,9 @@ function createOrder(orderData) {
         ? Number(item.quantity)
         : 0;
       const itemUnit = item.unit || "斤";
-      let resolvedUnitPrice =
-        (item.unitPrice !== undefined && item.unitPrice !== null && item.unitPrice !== "" && !isNaN(Number(item.unitPrice)))
-          ? Number(item.unitPrice)
-          : (orderData.unitPrice !== undefined && orderData.unitPrice !== null && orderData.unitPrice !== "" && !isNaN(Number(orderData.unitPrice))
-              ? Number(orderData.unitPrice)
-              : "");
+      let resolvedUnitPrice = hasNumber_(item.unitPrice)
+        ? Number(item.unitPrice)
+        : (isSingleItem && Number(orderData.unitPrice) > 0 ? Number(orderData.unitPrice) : "");
 
       if (resolvedUnitPrice === "" && custNameTrimmed) {
         if (!prodMap) {
@@ -2055,12 +2083,9 @@ function createOrder(orderData) {
         }
       }
 
-      let resolvedSubtotal =
-        (item.subtotal !== undefined && item.subtotal !== null && item.subtotal !== "" && !isNaN(Number(item.subtotal)))
-          ? Number(item.subtotal)
-          : (orderData.subtotal !== undefined && orderData.subtotal !== null && orderData.subtotal !== "" && !isNaN(Number(orderData.subtotal))
-              ? Number(orderData.subtotal)
-              : "");
+      let resolvedSubtotal = hasNumber_(item.subtotal)
+        ? Number(item.subtotal)
+        : (isSingleItem && Number(orderData.subtotal) > 0 ? Number(orderData.subtotal) : "");
 
       if (resolvedSubtotal === "") {
         if (itemUnit === "元") {
@@ -2094,6 +2119,7 @@ function createOrder(orderData) {
       const lastRow = sheet.getLastRow();
       normalizeOrdersTimeRange_(sheet, lastRow + 1, rows);
       safeSetValues(sheet, lastRow + 1, 1, rows);
+      SpreadsheetApp.flush(); // 釋放鎖之前先落盤，下一個重送的請求才查得到這張訂單
     }
     invalidateLineCaches({ orders: true });
     return { lastUpdated: lastUpdatedTs, version: 1 };
@@ -9905,6 +9931,49 @@ function queryDateOrders(ss, customerName, targetDateStr, displayDateStr, lineUs
   return result;
 }
 
+function normalizeBillingName_(name) {
+  return String(name || '').trim().toLowerCase();
+}
+
+/**
+ * 帳款專用：將輸入文字對應到「唯一一間」店家。
+ * 完全相符優先；可用簡稱，但若對應到多間就回傳 ambiguous，不可把不同店家的帳合併。
+ */
+function resolveBillingCustomer_(ss, input, orders) {
+  const query = normalizeBillingName_(input);
+  const names = new Map();
+  getLineCustomersIndex(ss).concat(orders.map(o => ({ name: o.customerName }))).forEach(c => {
+    const key = normalizeBillingName_(c.name);
+    if (key && !names.has(key)) names.set(key, String(c.name).trim());
+  });
+
+  if (names.has(query)) return { name: names.get(query) };
+
+  let hits = Array.from(names.keys()).filter(k => k.includes(query));
+  if (hits.length === 0) {
+    // 輸入內容比店名長（例如多打了其他字）：取最長的店名
+    const contained = Array.from(names.keys()).filter(k => query.includes(k));
+    const maxLen = Math.max(0, ...contained.map(k => k.length));
+    hits = contained.filter(k => k.length === maxLen);
+  }
+  if (hits.length > 1) return { ambiguous: hits.map(k => names.get(k)) };
+  return { name: hits.length === 1 ? names.get(hits[0]) : String(input || '').trim() };
+}
+
+/**
+ * 依單位分別加總數量；「元」是金額不是數量，不列入
+ */
+function summarizeBillingQty_(orders) {
+  const totals = {};
+  orders.forEach(o => {
+    const unit = o.unit || '斤';
+    if (unit === '元') return;
+    totals[unit] = (totals[unit] || 0) + (Number(o.quantity) || 0);
+  });
+  const parts = Object.keys(totals).map(u => `${(Math.round(totals[u] * 100) / 100).toLocaleString()} ${u}`);
+  return parts.length > 0 ? parts.join('、') : '0 斤';
+}
+
 /**
  * 3. 查詢指定月份的累積貨款與出貨天數
  */
@@ -9917,9 +9986,15 @@ function queryMonthlyBill(ss, customerName, monthNum, yearStr, lineUser) {
   const monthPrefix = `${yearStr}-${String(monthNum).padStart(2, '0')}`;
   const allOrders = filterOrdersForLineUser_(getAllOrdersFromSheet(ss), lineUser);
 
-  const matchedOrders = allOrders.filter(o => 
+  const target = resolveBillingCustomer_(ss, customerName, allOrders);
+  if (target.ambiguous) {
+    return `🔎 有多間店家符合「${customerName}」，請輸入完整店名再查一次：\n${target.ambiguous.slice(0, 10).map(n => `• ${n}`).join('\n')}`;
+  }
+  const targetKey = normalizeBillingName_(target.name);
+  const matchedOrders = allOrders.filter(o =>
     o.deliveryDate && o.deliveryDate.startsWith(monthPrefix) &&
-    (o.customerName.toLowerCase().includes(customerName.toLowerCase()) || customerName.toLowerCase().includes(o.customerName.toLowerCase()))
+    normalizeBillingName_(o.customerName) === targetKey &&
+    normalizeLineOrderStatus(o.status) !== 'CANCELLED'
   );
 
   if (matchedOrders.length === 0) {
@@ -9928,16 +10003,15 @@ function queryMonthlyBill(ss, customerName, monthNum, yearStr, lineUser) {
 
   const primaryCustomer = matchedOrders[0].customerName;
   let totalAmount = 0;
-  let totalQuantity = 0;
   const activeDays = new Set();
   let paidAmount = 0;
 
   matchedOrders.forEach(o => {
     activeDays.add(o.deliveryDate);
-    totalQuantity += (Number(o.quantity) || 0);
     const subtotal = Number(o.subtotal) || 0;
     totalAmount += subtotal;
-    if (o.status === 'PAID') {
+    const status = normalizeLineOrderStatus(o.status);
+    if (status === 'PAID' || status === 'PAID_UNSHIPPED') {
       paidAmount += subtotal;
     }
   });
@@ -9948,7 +10022,7 @@ function queryMonthlyBill(ss, customerName, monthNum, yearStr, lineUser) {
          `━━━━━━━━━━━━━━\n` +
          `🚚 出貨天數：${activeDays.size} 天\n` +
          `📦 叫貨筆數：${matchedOrders.length} 筆\n` +
-         `⚖️ 總出貨量：${totalQuantity.toLocaleString()} 斤\n` +
+         `⚖️ 總出貨量：${summarizeBillingQty_(matchedOrders)}\n` +
          `💵 應收總額：$${totalAmount.toLocaleString()} 元\n` +
          `✅ 已收金額：$${paidAmount.toLocaleString()} 元\n` +
          (unpaidAmount > 0 ? `⚠️ 未收餘額：$${unpaidAmount.toLocaleString()} 元\n` : `🎉 款項狀態：已全數結清\n`) +
@@ -9968,9 +10042,15 @@ function generateMonthlyStatementPDF(ss, customerName, monthNum, yearStr, lineUs
   const monthPrefix = `${yearStr}-${String(monthNum).padStart(2, '0')}`;
   const allOrders = filterOrdersForLineUser_(getAllOrdersFromSheet(ss), lineUser);
 
-  const matchedOrders = allOrders.filter(o => 
+  const target = resolveBillingCustomer_(ss, customerName, allOrders);
+  if (target.ambiguous) {
+    return `🔎 有多間店家符合「${customerName}」，請輸入完整店名再查一次：\n${target.ambiguous.slice(0, 10).map(n => `• ${n}`).join('\n')}`;
+  }
+  const targetKey = normalizeBillingName_(target.name);
+  const matchedOrders = allOrders.filter(o =>
     o.deliveryDate && o.deliveryDate.startsWith(monthPrefix) &&
-    (o.customerName.toLowerCase().includes(customerName.toLowerCase()) || customerName.toLowerCase().includes(o.customerName.toLowerCase()))
+    normalizeBillingName_(o.customerName) === targetKey &&
+    normalizeLineOrderStatus(o.status) !== 'CANCELLED'
   );
 
   if (matchedOrders.length === 0) {
@@ -9983,20 +10063,19 @@ function generateMonthlyStatementPDF(ss, customerName, monthNum, yearStr, lineUs
   matchedOrders.sort((a, b) => (a.deliveryDate > b.deliveryDate ? 1 : -1));
 
   let totalAmount = 0;
-  let totalQty = 0;
+  const totalQtyText = summarizeBillingQty_(matchedOrders);
 
   const rowsHtml = matchedOrders.map(o => {
     const sub = Number(o.subtotal) || 0;
     const up = Number(o.unitPrice) || 0;
     totalAmount += sub;
-    totalQty += (Number(o.quantity) || 0);
 
     return `
       <tr>
         <td style="border:1px solid #cbd5e1;padding:8px 10px;text-align:center;font-size:13px;">${o.deliveryDate}</td>
         <td style="border:1px solid #cbd5e1;padding:8px 10px;font-size:13px;font-weight:bold;">${o.productName}</td>
         <td style="border:1px solid #cbd5e1;padding:8px 10px;text-align:center;font-size:13px;">${o.quantity} ${o.unit || '斤'}</td>
-        <td style="border:1px solid #cbd5e1;padding:8px 10px;text-align:right;font-size:13px;">${up > 0 ? '$' + up : '-'}</td>
+        <td style="border:1px solid #cbd5e1;padding:8px 10px;text-align:right;font-size:13px;">${up > 0 && o.unit !== '元' ? '$' + up : '-'}</td>
         <td style="border:1px solid #cbd5e1;padding:8px 10px;text-align:right;font-size:13px;font-weight:bold;">${sub > 0 ? '$' + sub.toLocaleString() : '-'}</td>
       </tr>
     `;
@@ -10048,7 +10127,7 @@ function generateMonthlyStatementPDF(ss, customerName, monthNum, yearStr, lineUs
         </table>
 
         <div class="total-box">
-          總數量：${totalQty.toLocaleString()} 斤 &nbsp;&nbsp;|&nbsp;&nbsp; 總計應收金額：$${totalAmount.toLocaleString()} 元
+          總數量：${totalQtyText} &nbsp;&nbsp;|&nbsp;&nbsp; 總計應收金額：$${totalAmount.toLocaleString()} 元
         </div>
 
         <div class="footer">
@@ -10077,7 +10156,7 @@ function generateMonthlyStatementPDF(ss, customerName, monthNum, yearStr, lineUs
 
     return `📄【${primaryCustomer} ${monthNum}月份對帳單 PDF 已生成】\n\n` +
            `📅 結算月份：${yearStr}年 ${monthNum}月\n` +
-           `📦 總出貨筆數：${matchedOrders.length} 筆 (${totalQty} 斤)\n` +
+           `📦 總出貨筆數：${matchedOrders.length} 筆 (${totalQtyText})\n` +
            `💰 應收總額：$${totalAmount.toLocaleString()} 元\n` +
            `━━━━━━━━━━━━━━\n` +
            `📥 點擊下方連結線上檢視或下載列印（連結約 ${STATEMENT_PDF_SHARE_HOURS} 小時後失效）：\n${pdfUrl}`;
@@ -10101,6 +10180,7 @@ function getAllOrdersFromSheet(ss) {
   let productPriceMap = new Map();
   let productIdToNameMap = new Map();
   let customerPriceMap = new Map(); // key: customerName_productName -> price
+  const registeredCustomers = new Set();
   try {
     const prodSheet = ss.getSheetByName("PRODUCTS") || ss.getSheetByName("Products");
     if (prodSheet && prodSheet.getLastRow() > 1) {
@@ -10122,6 +10202,7 @@ function getAllOrdersFromSheet(ss) {
       const custData = getSheetData(custSheet);
       custData.forEach(c => {
         const cName = String(c.Name || c.name || c.客戶名稱 || '').trim();
+        if (cName) registeredCustomers.add(cName);
         
         // 1. 解析客製價目表 PriceList
         const rawPl = c.PriceList || c.priceList || c.價目表JSON || c.價目表 || c.客製化價格JSON || c.客製化價格;
@@ -10177,18 +10258,18 @@ function getAllOrdersFromSheet(ss) {
 
     const cName = String(o.CustomerName || o.customerName || o.客戶名 || '').trim();
     const pName = String(o.ProductName || o.productName || o.品項 || '').trim();
-    const qty = Number(o.Quantity || o.quantity || o.數量) || 1;
+    const unit = String(o.Unit || o.unit || o.單位 || '斤').trim() || '斤';
+    const rawQty = [o.Quantity, o.quantity, o.數量].find(v => v !== undefined && v !== null && String(v).trim() !== '');
+    const parsedQty = rawQty === undefined ? 1 : Number(String(rawQty).replace(/,/g, ''));
+    const qty = isNaN(parsedQty) ? 1 : parsedQty; // 0 是有效數量，只有空白或無法辨識才視為 1
 
     // 依據使用者需求：價格一律即時從「客戶資料的專屬價目表」取得；若無則由商品預設單價取得
     let unitPrice = customerPriceMap.get(`${cName}_${pName}`);
     if (unitPrice === undefined) {
-      // 嘗試比對客戶名稱包含與被包含 (防範簡寫或全名差異)
-      for (const [key, p] of customerPriceMap.entries()) {
-        const [cKey, prodKey] = key.split('_');
-        if (prodKey === pName && (cKey.includes(cName) || cName.includes(cKey))) {
-          unitPrice = p;
-          break;
-        }
+      // 防範簡寫或全名差異：僅限「不在客戶名單中」且只對應到一間店家時才借用其專屬價，避免套到相近店名的價格
+      if (cName && !registeredCustomers.has(cName)) {
+        const similar = Array.from(registeredCustomers).filter(n => n.includes(cName) || cName.includes(n));
+        if (similar.length === 1) unitPrice = customerPriceMap.get(`${similar[0]}_${pName}`);
       }
     }
     if (unitPrice === undefined) {
@@ -10197,7 +10278,8 @@ function getAllOrdersFromSheet(ss) {
     if (typeof unitPrice !== 'number' || isNaN(unitPrice)) {
       unitPrice = 0;
     }
-    const subtotal = unitPrice * qty;
+    // 單位為「元」時，數量本身就是金額；其餘逐項四捨五入到整數，與 APP 帳務頁一致
+    const subtotal = unit === '元' ? qty : Math.round(unitPrice * qty);
 
     return {
       id: o.ID || o.id || o["Order ID"] || o.訂單ID,
@@ -10206,7 +10288,7 @@ function getAllOrdersFromSheet(ss) {
       deliveryTime: formatDeliveryTimeString(o.DeliveryTime || o.deliveryTime || o.配送時間 || ''),
       productName: pName,
       quantity: qty,
-      unit: o.Unit || o.unit || o.單位 || '斤',
+      unit: unit,
       note: o.Note || o.note || o.備註 || '',
       status: String(o.Status || o.status || o.狀態 || 'PENDING').trim(),
       deliveryMethod: o.DeliveryMethod || o.deliveryMethod || o.配送方式 || '',

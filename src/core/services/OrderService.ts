@@ -1,5 +1,5 @@
 import { IOrderRepository } from '../repositories/OrderRepository';
-import { Order, Product } from '../../types';
+import { Order, OrderItem, Product } from '../../types';
 import { PromiseQueue } from '../utils/PromiseQueue';
 
 export class OrderService {
@@ -10,12 +10,21 @@ export class OrderService {
   private mapOrderToDto(order: Order, products: Product[]): Partial<Order> {
     const uploadItems = order.items.map(item => {
       const p = products.find(prod => prod.id === item.productId);
-      return { 
+      const dto: OrderItem = { 
         productId: item.productId,
         productName: item.productName || p?.name || item.productId, 
         quantity: item.quantity, 
         unit: item.unit 
       };
+      // 每個品項各自帶價格；沒有有效單價時留空，交由後端依價目表補上
+      const unitPrice = Number(item.unitPrice);
+      if (unitPrice > 0) {
+        dto.unitPrice = unitPrice;
+        if (typeof item.subtotal === 'number' && Number.isFinite(item.subtotal)) {
+          dto.subtotal = Math.round(item.subtotal * 100) / 100;
+        }
+      }
+      return dto;
     });
     return { ...order, items: uploadItems };
   }
