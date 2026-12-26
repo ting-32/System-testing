@@ -541,7 +541,8 @@ export function setupMockBackend() {
                 .filter((c: any) => {
                   if (!c || c.isArchived || c.isPaused) return false;
                   const isOff = (Array.isArray(c.offDays) && c.offDays.includes(todayNum)) ||
-                    (Array.isArray(c.holidayDates) && c.holidayDates.includes(todayStr));
+                    (Array.isArray(c.holidayDates) && c.holidayDates.includes(todayStr)) ||
+                    (Array.isArray(c.skipDates) && c.skipDates.includes(todayStr));
                   return !isOff && !orderedNames.has(String(c.name || '').trim());
                 });
 
@@ -689,7 +690,8 @@ export function setupMockBackend() {
                     if (term === 'occasional' || term === 'adhoc') return false;
                   }
                   const isOff = (Array.isArray(c.offDays) && c.offDays.includes(todayNum)) ||
-                    (Array.isArray(c.holidayDates) && c.holidayDates.includes(todayStr));
+                    (Array.isArray(c.holidayDates) && c.holidayDates.includes(todayStr)) ||
+                    (Array.isArray(c.skipDates) && c.skipDates.includes(todayStr));
                   return !isOff && !orderedNames.has(String(c.name || '').trim());
                 })
               : [];

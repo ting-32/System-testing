@@ -65,6 +65,7 @@ export interface Customer {
   priceList?: CustomerPrice[]; // 新增：專屬價目表
   offDays: number[]; // 0-6 (Sun-Sat) - 週期性公休
   holidayDates: string[]; // ['2026-01-20', ...] - 特定日期公休
+  skipDates?: string[]; // ['2026-12-27', ...] - 剩貨暫停一天（跳過自動建單與漏單提醒，不列入客戶公休）
   autoOrderEnabled?: boolean; // 新增：自動建單開關
   isWatchlist?: boolean; // 新增：易漏盯哨重點店家開關
   lastUpdated?: number; // 版本控制時間戳

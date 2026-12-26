@@ -786,6 +786,77 @@ const App: React.FC = () => {
     return true;
   };
 
+  const handleToggleSkipDate = async (customerId: string, dateStr: string): Promise<boolean> => {
+    const target = customers.find(c => c.id === customerId);
+    if (!target) return false;
+
+    const prevSkipDates = Array.isArray(target.skipDates) ? [...target.skipDates] : [];
+    const exists = prevSkipDates.includes(dateStr);
+
+    // 順手清理 30 天前的舊暫停日，避免試算表欄位無限成長
+    const cutoffDate = new Date();
+    cutoffDate.setDate(cutoffDate.getDate() - 30);
+    const cutoffStr = `${cutoffDate.getFullYear()}-${String(cutoffDate.getMonth() + 1).padStart(2, '0')}-${String(cutoffDate.getDate()).padStart(2, '0')}`;
+
+    const nextSkipDates = (exists
+      ? prevSkipDates.filter(d => d !== dateStr)
+      : [...prevSkipDates, dateStr]
+    )
+      .filter(d => d >= cutoffStr)
+      .sort();
+
+    const nowTs = Date.now();
+    const optimisticCustomer: Customer = {
+      ...target,
+      skipDates: nextSkipDates,
+      lastUpdated: nowTs,
+      _localUpdatedTs: nowTs,
+      _syncStatus: apiEndpoint ? 'pending' : 'synced'
+    };
+
+    setCustomers(prev => prev.map(c => (c.id === customerId ? optimisticCustomer : c)));
+
+    if (!apiEndpoint) return true;
+
+    try {
+      const payload = { ...optimisticCustomer, force: true } as any;
+      delete payload._syncStatus;
+      delete payload._localUpdatedTs;
+      const token = getAuthToken();
+      const res = await fetchWithRetry(apiEndpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'updateCustomer', token: token || '', data: payload })
+      });
+      const json = await res.json();
+      if (!json.success) {
+        if (json.error === 'UNAUTHORIZED_OR_EXPIRED') {
+          clearAuthCredentials();
+          window.dispatchEvent(new Event('app-unauthorized'));
+        }
+        setCustomers(prev => prev.map(c => (c.id === customerId ? { ...c, skipDates: prevSkipDates, _syncStatus: 'error' } : c)));
+        addToast('暫停狀態同步失敗，已復原', 'error');
+        return false;
+      }
+
+      const serverLastUpdated = json?.data?.lastUpdated ? Number(json.data.lastUpdated) : Date.now();
+      setCustomers(prev => prev.map(c => (c.id === customerId ? {
+        ...c,
+        skipDates: nextSkipDates,
+        lastUpdated: serverLastUpdated,
+        _localUpdatedTs: serverLastUpdated,
+        _syncStatus: 'synced'
+      } : c)));
+      broadcastDataChange();
+      return true;
+    } catch (e) {
+      console.error(e);
+      setCustomers(prev => prev.map(c => (c.id === customerId ? { ...c, skipDates: prevSkipDates, _syncStatus: 'error' } : c)));
+      addToast('暫停狀態同步失敗，請檢查網路', 'error');
+      return false;
+    }
+  };
+
   const onDeleteCustomerCloud = async (customerId: string, customerBackup: Customer) => {
     if (!apiEndpoint) return;
     const token = getAuthToken();
@@ -1355,6 +1426,7 @@ const App: React.FC = () => {
              c.id === customerId ? { ...c, autoOrderEnabled: !c.autoOrderEnabled } : c
            ));
          }}
+         onToggleSkipDate={handleToggleSkipDate}
       />
 
       <BottomNav activeTab={activeTab} setActiveTab={setActiveTab} />

@@ -42,6 +42,7 @@ interface GlobalModalsProps {
   unlockError?: boolean;
   unlockErrorMessage?: string | null;
   onToggleAutoOrder?: (customerId: string) => void;
+  onToggleSkipDate?: (customerId: string, dateStr: string) => Promise<boolean> | void;
   onEditCustomerItems?: (customer: any) => void;
   onEditCustomerHoliday?: (customerId: string) => void;
   isEditingCustomer?: string | null;
@@ -131,6 +132,7 @@ export function GlobalModals(props: GlobalModalsProps) {
       priceList: (formData.priceList || []), 
       offDays: formData.offDays || [], 
       holidayDates: formData.holidayDates || [], 
+      skipDates: formData.skipDates ?? customers.find(c => c.id === props.isEditingCustomer)?.skipDates ?? [],
       defaultTrip: formData.defaultTrip || '', 
       autoOrderEnabled: formData.autoOrderEnabled || false, 
       isWatchlist: Boolean(formData.isWatchlist),
@@ -459,6 +461,7 @@ export function GlobalModals(props: GlobalModalsProps) {
             grayZone={props.prediction?.grayZone || []}
             products={products}
             onToggleAutoOrder={props.onToggleAutoOrder || (() => {})}
+            onToggleSkipDate={props.onToggleSkipDate}
             onEditItems={(customer: any) => {
               if (props.onEditCustomerItems) props.onEditCustomerItems(customer);
             }}

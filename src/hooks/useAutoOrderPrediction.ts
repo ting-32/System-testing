@@ -32,12 +32,14 @@ export const useAutoOrderPrediction = (customers: Customer[]) => {
       const isAutoDisabled = !customer.autoOrderEnabled;
       const isWeeklyOff = isDateInOffDays(targetDateStr, customer.offDays || []);
       const isSpecificHoliday = (customer.holidayDates || []).includes(targetDateStr);
+      const isSkippedDay = (customer.skipDates || []).includes(targetDateStr);
 
-      if (isPaused || isAutoDisabled || isWeeklyOff || isSpecificHoliday) {
+      if (isPaused || isAutoDisabled || isWeeklyOff || isSpecificHoliday || isSkippedDay) {
         let reason = '';
         if (isPaused) reason = '暫停供貨';
         else if (isSpecificHoliday) reason = '特定公休';
         else if (isWeeklyOff) reason = '每週公休';
+        else if (isSkippedDay) reason = '剩貨暫停';
         else if (isAutoDisabled) reason = '手動暫停';
 
         grayZone.push({ ...customer, skipReason: reason });

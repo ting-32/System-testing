@@ -1409,6 +1409,7 @@ function getData(startDateStr, since = 0, currentUser = null) {
           priceList: c.PriceList || c.priceList || c.價目表JSON || c.價目表 || c.專屬價目表 || c.專屬價格 || c.客製化價格JSON || c.客製化價格 || c.自訂價格 || c.客戶價目表,
           offDays: c.OffDays || c.offDays || c.公休日週期JSON || c.公休日週期,
           holidayDates: c.HolidayDates || c.holidayDates || c.特定公休日JSON || c.特定公休日,
+          skipDates: c.SkipDates || c.skipDates || c.暫停日期JSON || c.暫停日期 || c.剩貨暫停日,
           deliveryMethod: c.DeliveryMethod || c.deliveryMethod || c.配送方式,
           paymentTerm: c.PaymentTerm || c.paymentTerm || c.付款週期,
           defaultTrip: c.DefaultTrip || c.defaultTrip || c.預設趟數,
@@ -1448,6 +1449,7 @@ function getData(startDateStr, since = 0, currentUser = null) {
         priceList: c.PriceList || c.priceList || c.價目表JSON || c.價目表 || c.專屬價目表 || c.專屬價格 || c.客製化價格JSON || c.客製化價格 || c.自訂價格 || c.客戶價目表,
         offDays: c.OffDays || c.offDays || c.公休日週期JSON || c.公休日週期,
         holidayDates: c.HolidayDates || c.holidayDates || c.特定公休日JSON || c.特定公休日,
+        skipDates: c.SkipDates || c.skipDates || c.暫停日期JSON || c.暫停日期 || c.剩貨暫停日,
         deliveryMethod: c.DeliveryMethod || c.deliveryMethod || c.配送方式,
         paymentTerm: c.PaymentTerm || c.paymentTerm || c.付款週期,
         defaultTrip: c.DefaultTrip || c.defaultTrip || c.預設趟數,
@@ -2946,6 +2948,7 @@ function updateCustomer(data) {
   const colPrice = getColIndex(["PriceList", "priceList", "價目表JSON", "價目表"], "PriceList");
   const colOff = getColIndex(["OffDays", "offDays", "公休日週期JSON", "公休日週期"], "OffDays");
   const colHol = getColIndex(["HolidayDates", "holidayDates", "特定公休日JSON", "特定公休日"], "HolidayDates");
+  const colSkip = getColIndex(["SkipDates", "skipDates", "暫停日期JSON", "暫停日期", "剩貨暫停日"], "SkipDates");
   const colTerm = getColIndex(["PaymentTerm", "paymentTerm", "付款週期"], "PaymentTerm");
   const colTrip = getColIndex(["DefaultTrip", "defaultTrip", "預設趟數"], "DefaultTrip");
   const colPaused = getColIndex(["isPaused", "暫停供貨", "Paused"], "暫停供貨");
@@ -2993,6 +2996,7 @@ function updateCustomer(data) {
   if(data.priceList !== undefined) newRow[colPrice] = JSON.stringify(data.priceList || []);
   if(data.offDays !== undefined) newRow[colOff] = JSON.stringify(data.offDays || []);
   if(data.holidayDates !== undefined) newRow[colHol] = JSON.stringify(data.holidayDates || []);
+  if(data.skipDates !== undefined) newRow[colSkip] = JSON.stringify(data.skipDates || []);
   if(data.paymentTerm !== undefined) newRow[colTerm] = data.paymentTerm;
   if(data.defaultTrip !== undefined) newRow[colTrip] = data.defaultTrip || '';
   if(data.isPaused !== undefined) newRow[colPaused] = data.isPaused;
@@ -3237,6 +3241,7 @@ function generateTomorrowDefaultOrders(explicitDates) {
       defaultItems: c.DefaultItems || c.defaultItems || c.預設品項JSON || c.預設品項 || '', 
       offDays: c.OffDays || c.offDays || c.公休日週期JSON || c.公休日週期 || '',
       holidayDates: c.HolidayDates || c.holidayDates || c.特定公休日JSON || c.特定公休日 || '',
+      skipDates: c.SkipDates || c.skipDates || c.暫停日期JSON || c.暫停日期 || c.剩貨暫停日 || '',
       deliveryMethod: c.DeliveryMethod || c.deliveryMethod || c.配送方式 || '',
       deliveryTime: c.DeliveryTime || c.deliveryTime || c.配送時間 || '',
       defaultTrip: c.DefaultTrip || c.defaultTrip || c.預設趟數 || c.趟次 || '',
@@ -3293,6 +3298,9 @@ function generateTomorrowDefaultOrders(explicitDates) {
         
         const holidayDates = typeof c.holidayDates === 'string' ? safeJsonArray(c.holidayDates) : (c.holidayDates || []);
         if (holidayDates.includes(targetDateStr)) return;
+
+        const skipDates = typeof c.skipDates === 'string' ? safeJsonArray(c.skipDates) : (c.skipDates || []);
+        if (skipDates.some(d => String(d || '').trim().replace(/\//g, '-') === targetDateStr)) return;
 
         // 將預設品項按時間與車趟分群
         const itemsByTimeAndTrip = {};
@@ -4464,6 +4472,7 @@ function checkReminders(forceRuleIdOrEvent = null, isDryRun = false) {
   customers.forEach(c => {
     c._offDaysNum = parseGasJsonArraySafe(c.offDays).map(x => Number(x)).filter(n => !isNaN(n));
     c._holidayDatesNorm = parseGasJsonArraySafe(c.holidayDates).map(d => normalizeGasDate(d)).filter(Boolean);
+    c._skipDatesNorm = parseGasJsonArraySafe(c.skipDates).map(d => normalizeGasDate(d)).filter(Boolean);
     c._defaultItemsArr = parseGasJsonArraySafe(c.defaultItems);
   });
 
@@ -4603,7 +4612,8 @@ function checkReminders(forceRuleIdOrEvent = null, isDryRun = false) {
         const dayNum = parseInt(Utilities.formatDate(d, timeZone, "u"), 10) % 7;
         const offDays = Array.isArray(c._offDaysNum) ? c._offDaysNum : [];
         const holidayDates = Array.isArray(c._holidayDatesNorm) ? c._holidayDatesNorm : [];
-        const isOff = offDays.includes(dayNum) || holidayDates.includes(dStr);
+        const skipDates = Array.isArray(c._skipDatesNorm) ? c._skipDatesNorm : [];
+        const isOff = offDays.includes(dayNum) || holidayDates.includes(dStr) || skipDates.includes(dStr);
         return !isOff;
       });
       c._workingDateStrs = workingDates.map(d => Utilities.formatDate(d, timeZone, "yyyy-MM-dd"));
@@ -4635,8 +4645,10 @@ function checkReminders(forceRuleIdOrEvent = null, isDryRun = false) {
             name: cName,
             offDays: [],
             holidayDates: [],
+            skipDates: [],
             _offDaysNum: [],
             _holidayDatesNorm: [],
+            _skipDatesNorm: [],
             _defaultItemsArr: [],
             _workingDateStrs: targetDateStrings
           });
@@ -4662,7 +4674,10 @@ function checkReminders(forceRuleIdOrEvent = null, isDryRun = false) {
         if (!cust) return `找不到客戶 ID(${cid})`;
         if (cust.isArchived) return `「${cust.name}」已封存`;
         if (cust.isPaused) return `「${cust.name}」暫停供貨`;
-        return `「${cust.name}」於 ${targetDatesText} 為公休／特休`;
+        const hasSkipMatch = Array.isArray(cust._skipDatesNorm) && targetDateStrings.some(d => cust._skipDatesNorm.includes(d));
+        return hasSkipMatch
+          ? `「${cust.name}」於 ${targetDatesText} 剩貨暫停`
+          : `「${cust.name}」於 ${targetDatesText} 為公休／特休`;
       });
       const detailReason = explicitNotes.length > 0
         ? `今日無符合檢查對象：${explicitNotes.join('；')}`
@@ -4695,7 +4710,8 @@ function checkReminders(forceRuleIdOrEvent = null, isDryRun = false) {
               const dayNum = parseInt(Utilities.formatDate(d, timeZone, "u"), 10) % 7;
               const offDays = Array.isArray(customer._offDaysNum) ? customer._offDaysNum : [];
               const holidayDates = Array.isArray(customer._holidayDatesNorm) ? customer._holidayDatesNorm : [];
-              return !offDays.includes(dayNum) && !holidayDates.includes(dStr);
+              const skipDates = Array.isArray(customer._skipDatesNorm) ? customer._skipDatesNorm : [];
+              return !offDays.includes(dayNum) && !holidayDates.includes(dStr) && !skipDates.includes(dStr);
             })
             .map(d => Utilities.formatDate(d, timeZone, "yyyy-MM-dd"));
 
@@ -5649,6 +5665,7 @@ function runDailyBriefingCheck(isDryRun = false, forceRun = false, overrideConfi
   customers.forEach(c => {
     c._offDaysNum = parseGasJsonArraySafe(c.offDays).map(x => Number(x)).filter(n => !isNaN(n));
     c._holidayDatesNorm = parseGasJsonArraySafe(c.holidayDates).map(d => normalizeGasDate(d)).filter(Boolean);
+    c._skipDatesNorm = parseGasJsonArraySafe(c.skipDates).map(d => normalizeGasDate(d)).filter(Boolean);
     const cleanName = String(c.name || '').trim();
     if (cleanName) {
       customerByNameMap[cleanName] = c;
@@ -5748,7 +5765,8 @@ function runDailyBriefingCheck(isDryRun = false, forceRun = false, overrideConfi
         if (!c || c.isArchived || c.isPaused) return false;
         const offDays = Array.isArray(c._offDaysNum) ? c._offDaysNum : [];
         const holidayDates = Array.isArray(c._holidayDatesNorm) ? c._holidayDatesNorm : [];
-        const isOff = offDays.includes(currentDayNum) || holidayDates.includes(todayStr);
+        const skipDates = Array.isArray(c._skipDatesNorm) ? c._skipDatesNorm : [];
+        const isOff = offDays.includes(currentDayNum) || holidayDates.includes(todayStr) || skipDates.includes(todayStr);
         return !isOff && !orderedCustNamesLowerSet.has(String(c.name || '').trim().toLowerCase());
       });
 
@@ -5953,7 +5971,8 @@ function runDailyBriefingCheck(isDryRun = false, forceRun = false, overrideConfi
           }
           const offDays = Array.isArray(c._offDaysNum) ? c._offDaysNum : [];
           const holidayDates = Array.isArray(c._holidayDatesNorm) ? c._holidayDatesNorm : [];
-          const isOff = offDays.includes(currentDayNum) || holidayDates.includes(todayStr);
+          const skipDates = Array.isArray(c._skipDatesNorm) ? c._skipDatesNorm : [];
+          const isOff = offDays.includes(currentDayNum) || holidayDates.includes(todayStr) || skipDates.includes(todayStr);
           if (isOff) return false;
           return !orderedCustNamesLowerSet.has(String(c.name || '').trim().toLowerCase());
         });
@@ -6778,6 +6797,9 @@ function getLineCustomersIndex(ss, forceFresh) {
         .map(x => parseChineseWeekdayNumber(x) !== null ? parseChineseWeekdayNumber(x) : Number(x))
         .filter(n => !isNaN(n) && n >= 0 && n <= 6),
       holidayDates: parseArr(c.HolidayDates || c.holidayDates || c.特定公休日JSON || c.特定公休日)
+        .map(d => String(d).trim().replace(/\//g, '-'))
+        .filter(Boolean),
+      skipDates: parseArr(c.SkipDates || c.skipDates || c.暫停日期JSON || c.暫停日期 || c.剩貨暫停日)
         .map(d => String(d).trim().replace(/\//g, '-'))
         .filter(Boolean),
       isArchived: isArchived

@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, ChevronLeft, ChevronRight, Edit2, CalendarDays, Bot, Search, MoreVertical, Info } from 'lucide-react';
+import { X, ChevronLeft, ChevronRight, Edit2, CalendarDays, Bot, Search, MoreVertical, Info, PauseCircle, RotateCcw } from 'lucide-react';
 import { Customer, Product } from '../../types';
 import { formatDateStr } from '../../utils';
 
@@ -13,6 +13,7 @@ interface AutoOrderDashboardModalProps {
   grayZone: (Customer & { skipReason: string })[];
   products: Product[];
   onToggleAutoOrder: (customerId: string) => void;
+  onToggleSkipDate?: (customerId: string, dateStr: string) => Promise<boolean> | void;
   onEditItems: (customer: Customer) => void;
   onSetHoliday: (customerId: string) => void;
 }
@@ -42,6 +43,7 @@ export const AutoOrderDashboardModal: React.FC<AutoOrderDashboardModalProps> = (
   grayZone,
   products,
   onToggleAutoOrder,
+  onToggleSkipDate,
   onEditItems,
   onSetHoliday
 }) => {
@@ -49,10 +51,72 @@ export const AutoOrderDashboardModal: React.FC<AutoOrderDashboardModalProps> = (
   const [direction, setDirection] = useState(0);
   const [activeDropdownId, setActiveDropdownId] = useState<string | null>(null);
   const [syncingCustomerIds, setSyncingCustomerIds] = useState<Set<string>>(new Set());
+  const [skippingCustomerIds, setSkippingCustomerIds] = useState<Set<string>>(new Set());
+  const [undoBanner, setUndoBanner] = useState<{
+    customerId: string;
+    customerName: string;
+    dateStr: string;
+    shortDate: string;
+    action: 'skip' | 'restore';
+  } | null>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [mobileZoneTab, setMobileZoneTab] = useState<'green' | 'gray'>('green');
   const [showMobileSearch, setShowMobileSearch] = useState(false);
   const [showMobileTip, setShowMobileTip] = useState(false);
   const [expandedMobileIds, setExpandedMobileIds] = useState<Set<string>>(new Set());
+
+  const targetDateStr = formatDateStr(previewDate);
+  const shortDateLabel = `${previewDate.getMonth() + 1}/${previewDate.getDate()}`;
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    };
+  }, []);
+
+  const handleToggleSkip = async (customer: Customer, isRestoring: boolean, skipUndoBanner = false) => {
+    if (!onToggleSkipDate || skippingCustomerIds.has(customer.id)) return;
+    setSkippingCustomerIds(prev => new Set(prev).add(customer.id));
+    try {
+      const result = await onToggleSkipDate(customer.id, targetDateStr);
+      if (result !== false && !skipUndoBanner) {
+        if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+        setUndoBanner({
+          customerId: customer.id,
+          customerName: customer.name,
+          dateStr: targetDateStr,
+          shortDate: shortDateLabel,
+          action: isRestoring ? 'restore' : 'skip'
+        });
+        undoTimerRef.current = setTimeout(() => {
+          setUndoBanner(null);
+        }, 5000);
+      }
+    } finally {
+      setSkippingCustomerIds(prev => {
+        const next = new Set(prev);
+        next.delete(customer.id);
+        return next;
+      });
+    }
+  };
+
+  const handleUndoSkip = async () => {
+    if (!undoBanner || !onToggleSkipDate) return;
+    const { customerId, dateStr } = undoBanner;
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    setUndoBanner(null);
+    setSkippingCustomerIds(prev => new Set(prev).add(customerId));
+    try {
+      await onToggleSkipDate(customerId, dateStr);
+    } finally {
+      setSkippingCustomerIds(prev => {
+        const next = new Set(prev);
+        next.delete(customerId);
+        return next;
+      });
+    }
+  };
 
   const getProductName = (id: string) => {
     return products.find(p => p.id === id)?.name || '未知商品';
@@ -163,8 +227,19 @@ export const AutoOrderDashboardModal: React.FC<AutoOrderDashboardModalProps> = (
         {/* Body */}
         <div className="mt-3 flex-1">
           {skipReason && (
-            <span className={`inline-block text-xs font-bold px-2 py-1 rounded-md mb-2 ${skipReason.includes('公休') ? 'bg-rose-100 text-rose-600' : 'bg-slate-200 text-slate-600'}`}>
-              {skipReason.includes('公休') ? '🛑 目標日公休' : '⏸️ 手動暫停'}
+            <span className={`inline-flex items-center gap-1 text-xs font-bold px-2 py-1 rounded-md mb-2 ${
+              skipReason === '剩貨暫停'
+                ? 'bg-morandi-amber-bg text-morandi-amber-text border border-[#EADBC8]'
+                : skipReason.includes('公休')
+                ? 'bg-[#F7E8E6] text-[#9A5B52]'
+                : 'bg-[#F2F0E9] text-morandi-pebble'
+            }`}>
+              {skipReason === '剩貨暫停' && <PauseCircle className="w-3.5 h-3.5" />}
+              {skipReason === '剩貨暫停'
+                ? '剩貨暫停一天'
+                : skipReason.includes('公休')
+                ? '目標日公休'
+                : skipReason}
             </span>
           )}
           
@@ -201,8 +276,35 @@ export const AutoOrderDashboardModal: React.FC<AutoOrderDashboardModalProps> = (
               onClick={() => onEditItems(customer)}
               className="w-full flex items-center justify-center gap-2 py-2.5 bg-amber-50 hover:bg-amber-100 text-amber-700 active:bg-amber-200 rounded-xl text-sm font-bold transition-colors"
             >
-              ⚠️ 立即設定預設品項
+              立即設定預設品項
             </button>
+          </div>
+        )}
+
+        {/* 桌機版底部操作列：暫停一天／恢復建單 */}
+        {onToggleSkipDate && (!skipReason || skipReason === '剩貨暫停') && (
+          <div className="mt-3.5 pt-3 border-t border-[#F2F0E9] flex items-center justify-end">
+            {skipReason === '剩貨暫停' ? (
+              <button
+                type="button"
+                disabled={skippingCustomerIds.has(customer.id)}
+                onClick={() => handleToggleSkip(customer, true)}
+                className="w-full h-9 px-3 rounded-xl bg-morandi-green-bg hover:brightness-95 text-morandi-green-text text-xs font-bold flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                恢復 {shortDateLabel} 建單
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={skippingCustomerIds.has(customer.id)}
+                onClick={() => handleToggleSkip(customer, false)}
+                className="w-full h-9 px-3 rounded-xl bg-[#FAF9F6] border border-[#E4E0D8] hover:bg-morandi-amber-bg hover:border-[#E6D5BF] text-morandi-amber-text text-xs font-bold flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer"
+              >
+                <PauseCircle className="w-3.5 h-3.5" />
+                暫停 {shortDateLabel}（剩貨）
+              </button>
+            )}
           </div>
         )}
       </motion.div>
@@ -259,9 +361,13 @@ export const AutoOrderDashboardModal: React.FC<AutoOrderDashboardModalProps> = (
             </span>
             {skipReason && (
               <span className={`shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                skipReason.includes('公休') ? 'bg-rose-100 text-rose-600' : 'bg-slate-200 text-slate-600'
+                skipReason === '剩貨暫停'
+                  ? 'bg-morandi-amber-bg text-morandi-amber-text border border-[#EADBC8]'
+                  : skipReason.includes('公休')
+                  ? 'bg-[#F7E8E6] text-[#9A5B52]'
+                  : 'bg-[#F2F0E9] text-morandi-pebble'
               }`}>
-                {skipReason.includes('公休') ? '公休' : '暫停'}
+                {skipReason === '剩貨暫停' ? '剩貨' : skipReason.includes('公休') ? '公休' : '暫停'}
               </span>
             )}
             {hasWarning && (
@@ -282,6 +388,36 @@ export const AutoOrderDashboardModal: React.FC<AutoOrderDashboardModalProps> = (
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {onToggleSkipDate && (!skipReason || skipReason === '剩貨暫停') && (
+            skipReason === '剩貨暫停' ? (
+              <button
+                type="button"
+                disabled={skippingCustomerIds.has(customer.id)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleToggleSkip(customer, true);
+                }}
+                className="h-7 px-2 rounded-lg bg-morandi-green-bg text-morandi-green-text text-[11px] font-bold flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
+              >
+                <RotateCcw className="w-3 h-3" />
+                恢復
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={skippingCustomerIds.has(customer.id)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleToggleSkip(customer, false);
+                }}
+                className="h-7 px-2 rounded-lg bg-[#FAF9F6] border border-[#E4E0D8] text-morandi-amber-text active:bg-morandi-amber-bg text-[11px] font-bold flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
+              >
+                <PauseCircle className="w-3 h-3" />
+                跳1天
+              </button>
+            )
+          )}
+
           <button
             type="button"
             disabled={syncingCustomerIds.has(customer.id)}
@@ -564,7 +700,7 @@ export const AutoOrderDashboardModal: React.FC<AutoOrderDashboardModalProps> = (
                   <span className="text-xl">⏸️</span> 已暫停或目標日公休 ({filteredGrayZone.length})
                 </h3>
                 {filteredGrayZone.length > 0 ? (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 opacity-70 grayscale-[20%]">
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                     {filteredGrayZone.map(customer => renderCard(customer, customer.skipReason))}
                   </div>
                 ) : (
@@ -577,6 +713,31 @@ export const AutoOrderDashboardModal: React.FC<AutoOrderDashboardModalProps> = (
             </motion.div>
           </AnimatePresence>
         </div>
+
+        {/* 內建復原提示列（暫停一天 / 恢復建單） */}
+        <AnimatePresence>
+          {undoBanner && (
+            <motion.div
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 20 }}
+              className="fixed sm:absolute bottom-4 left-3 right-3 sm:left-auto sm:right-6 sm:w-auto sm:min-w-[300px] z-[120] bg-morandi-charcoal text-white px-4 py-3 rounded-2xl shadow-xl flex items-center justify-between gap-3"
+            >
+              <span className="text-xs sm:text-sm font-bold truncate">
+                {undoBanner.action === 'skip'
+                  ? `已暫停「${undoBanner.customerName}」${undoBanner.shortDate} 建單`
+                  : `已恢復「${undoBanner.customerName}」${undoBanner.shortDate} 建單`}
+              </span>
+              <button
+                type="button"
+                onClick={handleUndoSkip}
+                className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-xs font-extrabold text-[#F9F1E6] whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+              >
+                復原
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </motion.div>
     </motion.div>
   );

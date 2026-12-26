@@ -715,6 +715,7 @@ export function SystemLogViewer({ apiEndpoint }: Props) {
       const weekdayLabels = ['日', '一', '二', '三', '四', '五', '六'];
       const offDays: number[] = Array.isArray(cust.offDays) ? cust.offDays : [];
       const holidayDates: string[] = Array.isArray(cust.holidayDates) ? cust.holidayDates : [];
+      const skipDates: string[] = Array.isArray(cust.skipDates) ? cust.skipDates : [];
       return (
         <div className="space-y-2.5 mt-2 bg-amber-50/60 p-4 rounded-xl border border-amber-200">
           <p className="text-sm sm:text-base font-bold text-slate-800">
@@ -723,6 +724,9 @@ export function SystemLogViewer({ apiEndpoint }: Props) {
           <div className="bg-white p-3 rounded-lg border border-amber-100 text-xs sm:text-sm text-slate-700 space-y-1.5 font-medium">
             <div>每週固定休：{offDays.length > 0 ? offDays.map(d => `週${weekdayLabels[d] ?? d}`).join('、') : '無'}</div>
             <div>特定公休日：{holidayDates.length > 0 ? holidayDates.slice(-8).join('、') : '無'}</div>
+            {skipDates.length > 0 && (
+              <div>剩貨暫停日：<span className="font-bold text-morandi-amber-text">{skipDates.slice(-8).join('、')}</span></div>
+            )}
             {cust.isPaused !== undefined && (
               <div>暫停供貨狀態：<span className="font-bold">{cust.isPaused ? '已暫停供貨' : '正常供貨'}</span></div>
             )}

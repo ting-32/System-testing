@@ -283,6 +283,9 @@ export class DataMapper {
           holidayDates: safeJsonArray(pickValue(c, ['特定公休日JSON', '特定公休日', 'holidayDates'])).map((d: unknown) =>
             normalizeDate(d as string | Date | undefined)
           ),
+          skipDates: safeJsonArray(pickValue(c, ['暫停日期JSON', '暫停日期', '剩貨暫停日', 'skipDates', 'SkipDates']))
+            .map((d: unknown) => normalizeDate(d as string | Date | undefined))
+            .filter(Boolean),
           autoOrderEnabled: pickBoolean(c, ['autoOrderEnabled', '自動建單開關']),
           isWatchlist: pickBoolean(c, ['isWatchlist', '易漏盯哨']),
           isPaused: pickBoolean(c, ['isPaused', '暫停供貨']),
